@@ -200,11 +200,12 @@ function createPlugin(React, css, english) {
         wrap('rd-stats rd-two',
           h(Stat, {title: 'acceptance', value: percent(m?.draft_accept), trend: {view, index: 7, max: 1}}),
           h(Stat, {title: 'perStep', value: metric(m?.rows.at(-1)?.[8]), trend: {view, index: 8}})),
-        m?.draft.length ? h('table', null,
-          h('thead', null, h('tr', null, ...['position', 'accepted', 'rate'].map(k => h('th', {key: k}, t(k))))),
-          h('tbody', null, ...m.draft.map((p, i) => h('tr', {key: i},
-            h('td', null, i + 1), h('td', null, `${num(p.accepted)} / ${num(p.reached)}`),
-            h('td', null, wrap('rd-rate', wrap('rd-track', valid(p.rate) && h('div', {style: {width: Math.min(p.rate * 100, 100) + '%'}})), percent(p.rate))))))) : null);
+        m?.draft.length ? h('div', {className: 'rd-table-window', role: 'region', 'aria-label': t('spec')},
+          h('table', null,
+            h('thead', null, h('tr', null, ...['position', 'accepted', 'rate'].map(k => h('th', {key: k}, t(k))))),
+            h('tbody', {tabIndex: m.draft.length > 6 ? 0 : undefined}, ...m.draft.map((p, i) => h('tr', {key: i},
+              h('td', null, i + 1), h('td', null, `${num(p.accepted)} / ${num(p.reached)}`),
+              h('td', null, wrap('rd-rate', wrap('rd-track', valid(p.rate) && h('div', {style: {width: Math.min(p.rate * 100, 100) + '%'}})), percent(p.rate)))))))) : null);
     }
 
     function Requests({view}) {

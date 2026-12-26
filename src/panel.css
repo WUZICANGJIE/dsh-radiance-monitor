@@ -151,12 +151,11 @@
 .dsh-radiance-monitor .rd-meter .rd-pair {gap: 8px; white-space: nowrap}
 .dsh-radiance-monitor .rd-meter .rd-pair span {min-width: 0; overflow: hidden; text-overflow: ellipsis}
 .dsh-radiance-monitor .rd-rate {justify-content: flex-end; gap: 6px}
-.dsh-radiance-monitor .rd-rate .rd-track {width: min(8cqw, 84px); margin-right: auto}
+.dsh-radiance-monitor .rd-rate .rd-track {width: min(8cqw, 84px, 100% - 54px); margin-right: auto}
 .dsh-radiance-monitor .rd-rate .rd-track div {background: var(--rd-green)}
 .dsh-radiance-monitor .rd-requests + .rd-requests {margin-top: 12px}
 .dsh-radiance-monitor h4 {font-size: 13px; margin: 0 0 7px; font-weight: 500}
 .dsh-radiance-monitor table {width: 100%; border-spacing: 0; border-collapse: collapse; table-layout: fixed; text-align: right; font-size: 12px}
-.dsh-radiance-monitor .rd-stats + table {margin-top: 15px}
 .dsh-radiance-monitor :is(th,td) {text-align: inherit; padding: 7px 6px; border-bottom: 1px solid var(--rd-line)}
 .dsh-radiance-monitor :is(th,td):first-child {text-align: left; padding-left: 0}
 .dsh-radiance-monitor :is(th,td):last-child {padding-right: 0}
@@ -174,8 +173,11 @@
 .dsh-radiance-monitor .rd-table-window tr {display: table; table-layout: fixed; width: 100%}
 .dsh-radiance-monitor .rd-table-window :is(th,td) {height: 28px; line-height: 18px; padding-block: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
 .dsh-radiance-monitor .rd-table-window :is(th,td):first-child:not(:only-child) {width: 38%}
-.dsh-radiance-monitor .rd-section-spec th:first-child {width: 20%}
-.dsh-radiance-monitor .rd-section-spec th:nth-child(2) {width: 45%}
+.dsh-radiance-monitor .rd-section-spec .rd-table-window {margin-top: 18px}
+.dsh-radiance-monitor .rd-section-spec .rd-table-window tbody {height: auto; max-height: calc(6 * 28px); scroll-snap-type: y proximity}
+.dsh-radiance-monitor .rd-section-spec tbody tr {scroll-snap-align: start}
+.dsh-radiance-monitor .rd-section-spec .rd-table-window :is(th,td):first-child {width: 20%}
+.dsh-radiance-monitor .rd-section-spec .rd-table-window :is(th,td):nth-child(2) {width: 45%}
 .dsh-radiance-monitor .rd-models {overflow: auto}
 .dsh-radiance-monitor .rd-models table {min-width: 500px}
 .dsh-radiance-monitor .rd-models th:first-child {width: 38%}
