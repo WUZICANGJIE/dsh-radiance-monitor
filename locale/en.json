@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Radiance monitor",
+    "description": "Monitor throughput, requests and GPU usage from the Radiance sidebar. Uses the host credential for read-only access."
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Radiance 原生监控面板",
+    "description": "从侧栏查看吞吐、请求和 GPU 使用情况。使用宿主已有凭据只读访问 Radiance。"
+  }
+}

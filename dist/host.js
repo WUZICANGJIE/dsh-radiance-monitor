@@ -1,0 +1,164 @@
+import Schema from '@deepseek-ai/schemastery';
+import {PACKAGE, SERVICE, DEFAULT_IP, DEFAULT_PORT, PRIVATE_IP, monitorOrigin, descriptor} from './contract.js';
+
+export const inject = ['credentials', 'typert'];
+export const Config = Schema.object({
+  // Blank is the unconfigured state, never a valid request target.
+  ipAddress: Schema.string().pattern(new RegExp(`^$|${PRIVATE_IP.source}`)).default(DEFAULT_IP).volatile(),
+  port: Schema.number().min(1).max(65535).step(1).default(DEFAULT_PORT).volatile(),
+});
+const number = n => Number.isFinite(n) && n >= 0 ? n : null;
+const list = value => Array.isArray(value) ? value : [];
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const fields = (obj, names) => Object.fromEntries(names.map(k => [k, number(obj?.[k])]));
+const failure = reason => ({error: reason});
+const MAX_BODY = 32 * 1024 * 1024;
+
+// A bounded, non-redirecting GET. Never forward provider headers, response
+// bodies, exception messages, or arbitrary strings into the RPC result.
+async function getHistory(origin, key, since, model, signal) {
+  const url = new URL('/history', origin);
+  if (model !== null) url.searchParams.set('model', model);
+  url.searchParams.set('since', String(since));
+  let response;
+  try {
+    signal.throwIfAborted();
+    response = await fetch(url, {
+      method: 'GET', signal, redirect: 'error', cache: 'no-store', credentials: 'omit',
+      headers: {Accept: 'application/json', Authorization: 'Bearer ' + key},
+    });
+    if (!response.ok || Number(response.headers.get('content-length')) > MAX_BODY) {
+      await response.body?.cancel().catch(() => {});
+      if (response.status === 401 || response.status === 403) return failure('unauthorized');
+      return failure(response.ok ? 'invalid' : 'unavailable');
+    }
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of response.body) {
+      bytes += chunk.length;
+      if (bytes > MAX_BODY) return failure('invalid');
+      chunks.push(chunk);
+    }
+    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    // A partial response must not switch the entire UI to empty and back.
+    if (!record(data?.live) || (model === null && !Array.isArray(data.live.models))) return failure('invalid');
+    return {data};
+  } catch {
+    return failure(signal.aborted ? 'timeout' : response ? 'invalid' : 'offline');
+  }
+}
+
+// Store only numeric time series in the view. Keep each null in its original
+// position; filtering a column on its own would shift the rest of the samples.
+function series(data, names, since, now) {
+  const t = list(data.t);
+  const columns = names.map(k => list(data.c?.[k]));
+  const rows = [];
+  for (let i = Math.max(0, t.length - 20000); i < t.length; i++) {
+    if (Number.isFinite(t[i]) && t[i] >= since && t[i] <= now + 30) {
+      rows.push([t[i], ...columns.map(c => number(c[i]))]);
+    }
+  }
+  return rows;
+}
+
+function serviceInfo(data, text, since, now) {
+  const live = data.live;
+  const models = list(live?.models).filter(record).map(m => ({
+    id: text(m.id), state: text(m.state, 32), pinned: typeof m.pinned === 'boolean' ? m.pinned : null,
+    ...fields(m, ['in_flight', 'waiting', 'max_num_seqs']),
+  }));
+  const cards = list(live?.cards).filter(record).map(c => ({
+    ...fields(c, ['card', 'vram_bytes', 'free_bytes', 'busy', 'temp_c', 'power_w']),
+    name: text(c.name, 128),
+  }));
+  const names = cards.map(c => Number.isSafeInteger(c.card) ? 'busy' + c.card : '');
+  return {
+    version: text(live?.version, 40), uptime: number(live?.uptime_s),
+    host: fields(live?.host, ['held_bytes', 'budget_bytes']),
+    cards: Array.isArray(live?.cards) ? cards : null,
+    models: Array.isArray(live?.models) ? models : null,
+    rows: series(data, names, since, now),
+  };
+}
+
+function requestInfo(row, live, text) {
+  // Only numerical request identifiers. No prompts, file paths, job payloads,
+  // or untrusted request metadata are part of this interface.
+  const id = /^\d{1,24}$/.test(String(row.id)) ? text(String(row.id), 24) : null;
+  const state = ['waiting', 'queued', 'prefill', 'decode', 'running', 'done', 'finished', 'cancelled', 'failed'].includes(row.state)
+    ? row.state : null;
+  return {id, tps: number(row.tps), state: live ? state : 'done',
+    at: !live && number(row.at) !== null ? row.at / 1000 : null};
+}
+
+function modelInfo(data, text, since, now) {
+  const live = data.live;
+  const requests = list(live?.requests).filter(record).map(r => requestInfo(r, true, text));
+  const recent = list(data.requests).filter(record).map(r => requestInfo(r, false, text))
+    .filter(r => r.at !== null && r.at >= since && r.at <= now + 30)
+    .sort((a, b) => b.at - a.at).slice(0, 10);
+  return {
+    ...fields(live, ['started_at', 'decode_tps', 'prefill_tps', 'running', 'waiting', 'max_num_seqs',
+      'kv_bytes_used', 'kv_bytes_total', 'kv_tokens_used', 'kv_tokens_total', 'kv_tokens_cached',
+      'prefix_hit_rate', 'draft_accept']),
+    requests: Array.isArray(live?.requests) ? requests : null,
+    recent: Array.isArray(data.requests) ? recent : null,
+    draft: list(live?.draft_positions).map(p => fields(p, ['accepted', 'reached', 'rate'])),
+    rows: series(data, ['decode', 'prefill', 'running', 'waiting', 'kvUsed', 'hit', 'accept', 'tokStep'], since, now),
+  };
+}
+
+async function readHistory(origin, credentials, query, signal) {
+  let key;
+  try {
+    key = (await credentials.resolve('RADIANCE_API_KEY'))?.value?.trim();
+  } catch { return failure('credential'); }
+  if (!key || !/^[\x21-\x7e]+$/.test(key)) return failure('credential');
+  const text = (s, max = 256) => typeof s === 'string' && s.length > 0 && s.length <= max &&
+    !/[\x00-\x1f\x7f]/.test(s) && !s.includes(key) ? s : null;
+  const now = Date.now() / 1000;
+  const from = cursor => cursor && cursor <= now + 30 ? Math.max(now - query.range, cursor) : now - query.range;
+  const serviceSince = from(query.serviceSince);
+  const root = await getHistory(origin, key, serviceSince, null, signal);
+  if (root.error) return root;
+  const service = serviceInfo(root.data, text, serviceSince, now);
+  const resident = list(service.models).filter(m => m.state === 'resident' && m.id !== null);
+  // Selection is an equality match against the CURRENT service snapshot. No
+  // client-provided string is used to construct a model URL.
+  const selected = resident.find(m => m.id === query.model) ?? resident[0];
+  const result = {now, origin, service, id: selected?.id ?? null, model: null};
+  if (!selected || signal.aborted) return result;
+  const modelSince = from(selected.id === query.model ? query.modelSince : null);
+  const snapshot = await getHistory(origin, key, modelSince, selected.id, signal);
+  if (snapshot.error) result.modelError = snapshot.error;
+  else result.model = modelInfo(snapshot.data, text, modelSince, now);
+  return result;
+}
+
+export function apply(ctx, config = Config({})) {
+  let lifetime = new AbortController();
+  ctx.on('loader/volatile-update', () => {
+    lifetime.abort();
+    lifetime = new AbortController();
+  });
+  ctx.effect(() => () => lifetime.abort());
+  const service = {
+    // Use the caller context supplied by Cordis so shared/non-owner peers
+    // cannot use this monitor, even if their general RPC policy allows it.
+    ctx, [Symbol.for('cordis.tracker')]: {associate: SERVICE, property: 'ctx'},
+    async history(query, signal) {
+      if (this.ctx.invocation?.peer?.principal?.kind !== 'owner') return failure('denied');
+      try {
+        const origin = monitorOrigin(config.ipAddress.get(), config.port.get());
+        if (!origin) return failure('endpoint');
+        const combined = AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(7000)]);
+        return await readHistory(origin, ctx.credentials, query, combined);
+      } catch { return failure('invalid'); }
+    },
+  };
+  service.typertRemote = {service, serviceKey: SERVICE, namespace: SERVICE};
+  ctx.provide(SERVICE, service);
+  ctx.typert.register({package: PACKAGE, face: 'host', schemas: [],
+    model: {services: [], events: [], objects: []}, invocations: [descriptor]});
+}
