@@ -87,6 +87,41 @@ test('unresolved or malformed chat capacity aborts the whole listing, including 
   }
 });
 
+test('transcription models may advertise chat; audio input alone is not a reason to hide a model', () => {
+  const asr = {id: 'qwen3-asr', max_model_len: 4096,
+    capabilities: {chat: true, audio: true, tools: false, reasoning: false}};
+  const omni = {...chat, id: 'asr/omni', capabilities: {...chat.capabilities, audio: true}};
+  const audio = {...asr, id: 'atlasr-audio'};
+  for (const state of ['resident', 'parked', 'cold']) {
+    const data = [chat, {...asr, state}, omni, audio];
+    const before = structuredClone(data);
+    assert.deepEqual(mapModels({data, total: data.length}, null, [{id: asr.id}]).map(m => m.id),
+      [omni.id, audio.id, chat.id]);
+    assert.deepEqual(data, before);
+  }
+});
+
+test('dedicated tasks stay out of chat even with generic chat support or sparse cold cards', () => {
+  const ids = ['Qwen/Qwen3-ASR-1.7B', 'qwen3_tts', 'cohere-transcribe-2', 'qwen3-forcedaligner',
+    'lab/Qwen3-Embedding-8B', 'bge-reranker:v2', 'image-generation', 'speech-to-text'];
+  const data = ids.map(id => ({...chat, id, capabilities: {chat: true}}));
+  data.push({id: 'transcriber', kind: 'asr', capabilities: {chat: true}},
+    {id: 'voice', kind: 'tts'}, {id: 'search', kind: 'embedding', capabilities: {chat: true}},
+    {id: 'cold-asr', state: 'cold'}, {id: 'alias', state: 'cold'});
+  const fleet = {models: [{id: 'alias', kind: 'rerank', capabilities: {chat: true}}]};
+  assert.deepEqual(mapModels({data}, fleet), []);
+  for (const id of ['embedding/vision', 'image-chat', 'ttsplus', 'assert', 'speech-assistant']) {
+    assert.equal(mapModels({data: [{...chat, id}]})[0].id, id);
+  }
+});
+
+test('a generic modality kind is not a dedicated task when chat is explicitly supported', () => {
+  for (const kind of ['audio', 'image', 'video', 'speech']) {
+    const row = {...chat, kind, capabilities: {...chat.capabilities, audio: true}};
+    assert.deepEqual(mapModels({data: [row]}), [profile]);
+  }
+});
+
 test('exclude known non-chat models, not cold models with unknown capabilities', () => {
   const data = [
     {id: 'cold', state: 'cold', max_model_len: 8192, capabilities: null},

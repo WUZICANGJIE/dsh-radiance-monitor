@@ -25,6 +25,8 @@ Restart DSH and reload the page.
 
 Leave sync off if you only want to monitor the server. If you enable **Auto Sync Models** and save, DSH checks the catalog at startup, when the connection changes and every 30 seconds thereafter, even with the dashboard closed.
 
+Sync uses model types, capabilities and names to skip dedicated models such as speech recognizers, speech synthesizers, embedding models, rerankers and image generators. They still appear on the dashboard. Chat models that accept images or audio remain selectable.
+
 **Sync replaces manual models and settings under `radiance`.** Models the server stops listing disappear from DSH. Turning sync off stops future updates without undoing previous changes.
 
 <details>
