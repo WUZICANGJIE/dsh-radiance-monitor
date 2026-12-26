@@ -1,45 +1,41 @@
-# DSH Radiance Monitor
+# Radiance Monitor
 
-[English](#english)
+**简体中文** · [English](https://github.com/WUZICANGJIE/dsh-radiance-monitor/blob/main/docs/README.en.md)
 
-在 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的侧栏查看 Radiance 的模型吞吐量、请求队列、KV 缓存和 GPU 使用情况。面板只读，不会加载模型。监控界面使用英文。
+在 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 侧栏查看 Radiance 的吞吐量、请求队列、KV 缓存和 GPU 使用情况。打开面板不会加载模型。
 
-仅限 DSH 所有者使用。先在 DSH 宿主上配置 `RADIANCE_API_KEY`。插件通过 HTTP 将密钥发往你指定的私网 IPv4 地址，只在可信网络中使用。
+![Radiance 监控面板，展示吞吐量、队列和 GPU 指标（模拟负载）](https://raw.githubusercontent.com/WUZICANGJIE/dsh-radiance-monitor/main/docs/images/overview.png)
 
-```sh
-dsh plugin --profile web add @wuzicangjie/dsh-radiance-monitor
-```
+## 安装
 
-重启 DSH 并刷新网页。在 **插件 → Radiance** 中填写 IP 和端口，点击 **Save**，再从侧栏打开 **Radiance**。如果原来用的是本地版，请先停用它，安装后重新填写地址。后续在插件页更新。
-
-### 自动同步模型（可选）
-
-在 **插件 → Radiance** 打开 **Auto Sync Models** 并保存。默认关闭。启用后，DSH 启动时、保存新连接时和之后每 30 秒从 Radiance 获取对话模型，不必打开面板。聊天仍由 DSH 原生 pi-ai 直连 Radiance。
-
-**只接管 `radiance` 路由。** 同步会覆盖手填的模型列表和参数，包括上下文、输出预算、图片输入和推理档位。服务器不再列出的模型会立即移除；有效的空目录会移除该路由，有模型后自动重建。连接失败时保留现状。关闭同步不会撤销上次更改。若默认模型或旧会话中的模型已下架，请另选模型。
-
-仅管理原生 pi-ai 字典中的 `radiance`，不覆盖继承或独立注册的同名路由。同步不会调整 DSH 的压缩预设，小窗口模型可能因预留空间不足而无法切换。
-
-## English
-
-Check Radiance throughput, queued requests, KV cache and GPU usage in the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) sidebar. The monitor is read-only and never loads a model.
-
-Only the DSH owner can use it. Configure `RADIANCE_API_KEY` on the DSH host first. The host sends the key over HTTP to the private IPv4 address you specify. Use this only on a trusted network.
+需要 DSH 所有者权限。先在运行 DSH 的电脑上设置 `RADIANCE_API_KEY`。**密钥会通过 HTTP 明文发往指定地址，只在可信网络使用。** 如果装过本地版，请先停用，安装后重新填写地址。
 
 ```sh
 dsh plugin --profile web add @wuzicangjie/dsh-radiance-monitor
 ```
 
-Restart DSH and refresh the page. Under **Plugins → Radiance**, enter the IP address and port, then click **Save**. Open **Radiance** in the sidebar. If you're switching from a local copy, disable it first and re-enter the address after installation. Get future updates from the Plugins page.
+重启 DSH，刷新网页。
 
-### Optional model sync
+## 开始使用
 
-Turn on **Auto Sync Models** under **Plugins → Radiance** and save. It is off by default. While enabled, the DSH host checks the chat catalog at startup, on connection changes and every 30 seconds, even with the panel closed. DSH still sends requests directly to Radiance through its own pi-ai adapter.
+1. 打开 **插件 → Radiance 原生监控面板**，填入服务器的私网 IPv4 地址和端口，点 **Save**。
+2. 从侧栏打开 **Radiance**，选择要查看的模型和时间范围。面板使用英文。
 
-**This takes over the `radiance` route only.** Sync replaces manual model entries and settings, including the context window, output budget, image input and reasoning levels. Missing models are removed immediately. A valid empty catalog removes the route until models return. Connection failures leave the last configuration intact. Turning sync off stops future updates without undoing previous changes. If a default or session model disappears, select another model.
+## 可选：自动同步模型
 
-Only the native pi-ai dictionary is supported. Inherited or independently registered routes are not managed. Sync leaves DSH compaction presets untouched; small windows may lack the headroom required to switch models.
+只看监控不必开启同步。打开 **Auto Sync Models** 并保存后，DSH 会在启动、连接配置变更时以及之后每 30 秒检查一次模型列表。关掉面板也会继续同步。
 
-## License
+**同步会覆盖 `radiance` 下手填的模型和参数。** 服务器下架的模型会从 DSH 移除。关闭同步只能停止后续更新，不会还原原来的配置。
 
-[MIT + NO CLAUDE (MITNC-1.0)](LICENSE)
+<details>
+<summary>同步失败或模型列表为空时会怎样？</summary>
+
+连接失败会保留上次配置。服务器正常返回空列表时，插件会移除这条路由，有可用模型后再重建。如果默认模型或旧会话的模型已经下架，请另选模型。
+
+插件只管理 DSH 原生 pi-ai 配置中的 `radiance`，不接管继承或独立注册的同名路由。同步包含上下文长度、最大输出、图片输入和推理档位，不会调整压缩预设。上下文窗口较小的模型可能因预留空间不足而无法切换。
+
+</details>
+
+---
+
+[npm](https://www.npmjs.com/package/@wuzicangjie/dsh-radiance-monitor) · [MITNC-1.0 (MIT + NO CLAUDE)](https://github.com/WUZICANGJIE/dsh-radiance-monitor/blob/main/LICENSE)

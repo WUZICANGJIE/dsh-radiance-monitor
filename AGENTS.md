@@ -1,0 +1,31 @@
+# Radiance Monitor
+
+Monitor Radiance from DSH Web. Dashboard reads must never load a model, create a chat turn or change model settings.
+
+## Source and behavior
+
+- Edit `src/` and run `npm run build` to regenerate `dist/`. See `src/contract.js` for the shared endpoint, `src/catalog.js` for mapping and `src/sync.js` for scheduling and writes.
+- Require owner access and keep the API key on the host. Preserve private IPv4 validation. Warn that HTTP exposes the key on the network.
+- Model sync is opt-in and runs independently of the panel. Only replace the native `radiance` provider owned by this plugin. Preserve unrelated settings and inherited or independently registered routes.
+- An authoritative empty catalog removes the route; failed or incomplete reads must not. Disabling sync stops later writes, including pending ones, without rolling back saved settings.
+- Keep table headers outside scrolling bodies and align columns. Keep all rows accessible, including speculative decoding positions beyond the first six.
+
+## Changes and documentation
+
+- Reproduce bugs first and cover the failing behavior. Prefer public host APIs and capability checks over version pins, DOM assumptions, new dependencies or speculative abstractions. Fail closed on uncertain permissions.
+- Use DSH controls and theme tokens. Update Chinese and English UI copy together wherever both are supported. Keep the dashboard itself in English. Verify changed controls in a browser in light and dark themes, not just in DOM mocks.
+- Keep [Chinese](README.md) and [English](docs/README.en.md) aligned and linked. Write for first use; keep license, attribution and data-sharing notices. Keep the English file under `docs/` to avoid npm auto-packing a second root README. Refresh `docs/images/overview.png` from the real UI with sample data after material visual changes.
+- Use synthetic credentials and local fixtures. No real accounts, billed calls or telemetry by default. Only log sanitized failure categories, never content, IDs, raw errors or credentials.
+
+## Verification
+
+- Install with `npm ci --ignore-scripts`. Run `npm test` and `python3 .github/scripts/test_pack_gate.py`. Validate the real archive with `python3 .github/scripts/pack_gate.py --root . --tarball <archive.tgz>`.
+- For runtime changes, install the exact `npm pack --ignore-scripts` archive in a disposable Web profile on the requested DSH version. Isolate the working directory and home paths. An active bundle alone is not proof.
+- Check Save and cold restart, a Fleet-only outage and recovery, a valid empty list, and disabling sync during a delayed read. Read back saved settings and check the live picker.
+
+## Releases
+
+- Preparing a runtime change for `main`? Bump `package.json` and `package-lock.json` together with `npm version patch --no-git-tag-version` for fixes, compatibility, tuning and small features. Do not follow DSH version numbers.
+- Discuss larger features, major refactors or breaking changes before choosing a larger version bump. No separate release for documentation, tests alone or compatibility checks that change no runtime behavior.
+- Never push, tag, publish or change a live installation without explicit approval. A stable `vX.Y.Z` tag on an approved `main` commit triggers npm Trusted Publishing.
+- Use the validation-only run of `.github/workflows/publish.yml` on `main` before tagging. Verify `@wuzicangjie/dsh-radiance-monitor` at the exact version and `latest` against the approved tarball. Retry registry reads, not publication.
