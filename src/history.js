@@ -1,5 +1,24 @@
 // The lifetime of all samples, cursors and timers is one mounted page effect.
 function mergeRows(old, fresh, start) {
+  // Polls normally append in time order, possibly repeating the cursor.
+  // Keep the last value at each timestamp without mutating the displayed frame.
+  const rows = new Array(old.length + fresh.length);
+  let size = 0, last;
+  for (const batch of [old, fresh]) {
+    for (const row of batch) {
+      const at = row[0];
+      if (!(at >= start)) continue;
+      if (at < last) return mergeUnsorted(old, fresh, start);
+      if (at === last) size--;
+      rows[size++] = row;
+      last = at;
+    }
+  }
+  rows.length = size;
+  return size > 20000 ? rows.slice(-20000) : rows;
+}
+
+function mergeUnsorted(old, fresh, start) {
   const unique = new Map();
   for (const batch of [old, fresh]) {
     for (const row of batch) if (row[0] >= start) unique.set(row[0], row);

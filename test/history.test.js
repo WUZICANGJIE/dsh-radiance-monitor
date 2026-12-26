@@ -25,6 +25,36 @@ test('time deduplication, window clipping, request de-duplication, model and ser
   assert.deepEqual(requests.completed.map(r => [r.id, r.at, r.tps]), [['2', 10, 3.1], ['3', 9, 4]]);
 });
 
+test('rolling updates clip and replace the cursor without re-processing old timestamps', () => {
+  let reads = 0;
+  const previous = sample(300);
+  previous.model.rows = Array.from({length: 301}, (_, i) => {
+    const row = [i, 1];
+    Object.defineProperty(row, 0, {get() { reads++; return i; }});
+    return row;
+  });
+  const next = sample(302);
+  next.model.rows = [[300, null], [301, 2], [301, 3], [302, 4]];
+  const {rows} = mergeHistory(previous, next, 300).model;
+  assert.ok(reads <= previous.model.rows.length + 2, `${reads} timestamp reads`);
+  assert.deepEqual(rows, [...previous.model.rows.slice(2, -1), [300, null], [301, 3], [302, 4]]);
+  assert.deepEqual(previous.model.rows.at(-1), [300, 1]);
+});
+
+test('late samples keep the last correction and the same 20000-row cap as ordered polls', () => {
+  const previous = sample(2000);
+  previous.model.rows = Array.from({length: 20000}, (_, i) => [i / 10, 1]);
+  const ordered = sample(2001), late = sample(2001);
+  ordered.model.rows = [[1999.9, null], [2000, 2], [2001, 3]];
+  late.model.rows = [[2000, 0], [1999.9, null], [2001, 3], [2000, 2]];
+  for (const next of [ordered, late]) {
+    const {rows} = mergeHistory(previous, next, 3600).model;
+    assert.equal(rows.length, 20000);
+    assert.deepEqual(rows[0], [.2, 1]);
+    assert.deepEqual(rows.slice(-3), ordered.model.rows);
+  }
+});
+
 test('range selection waits for matching data; failure and retry keep the last frame', () => {
   const view = sample(200);
   const initial = panelResult({}, {view}, 300, null);
@@ -155,6 +185,15 @@ test('chart gaps, zero, peak-preserving reduction and nearest time', () => {
   assert.ok(large.line.length < 22000);
   assert.equal(nearest(rows, 18.21), 91);
   assert.equal(plot([[1, null]], 1, 0, 5, 60).peak, null);
+});
+
+test('a single point per bucket needs only a scan and projection', () => {
+  let reads = 0;
+  const rows = Array.from({length: 300}, (_, i) => ({get 0() { reads++; return i; }, 1: i % 2}));
+  const graph = plot(rows, 1, 0, 300, 360);
+  assert.equal(graph.mean, .5);
+  assert.equal(graph.line.split('L').length, rows.length);
+  assert.ok(reads <= 2 * rows.length + 1, `${reads} timestamp reads`);
 });
 
 test('flat live traces do not redraw hundreds of segments when the sampling phase shifts', () => {

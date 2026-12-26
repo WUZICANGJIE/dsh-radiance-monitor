@@ -1,61 +1,101 @@
 // Build SVG paths on a fixed grid. Keep both extrema in each time bucket so
 // a short prefill burst survives a one-hour window. A null always breaks a path.
 export function plot(rows, index, start, end, buckets, fixedMax = 0) {
-  let peak = null;
-  let sum = 0;
-  let count = 0;
-  let lastTime = null;
-  const segments = [];
-  let segment = [];
-  let group;
-  function flush() {
-    if (!group) return;
-    const points = [group.first, group.low, group.high, group.last];
-    for (const row of new Set(points.sort((a, b) => a[0] - b[0]))) {
-      // An idle series has hundreds of interior points whose X coordinates
-      // change on every poll. Keep both ends of each flat run, never bridge gaps.
+  return plotColumns(rows, index, start, end, buckets, [fixedMax], false)[0];
+}
+
+export function sparklines(rows, firstColumn, start, end, maxima) {
+  return plotColumns(rows, firstColumn, start, end, 60, maxima, true);
+}
+
+// Adjacent columns share timestamps and buckets, not gaps or scales.
+function plotColumns(rows, firstColumn, start, end, buckets, maxima, spark) {
+  const series = maxima.map((fixedMax, i) => ({
+    index: firstColumn + i, fixedMax, peak: 0, sum: 0, count: 0,
+    bucket: null, first: null, low: null, high: null, last: null, segments: [], segment: [],
+  }));
+  // At most four distinct points. Reuse the same small buffer across buckets.
+  const points = [];
+  let size = 0;
+  function include(row) {
+    for (let i = 0; i < size; i++) if (points[i] === row) return;
+    let i = size++;
+    while (i && points[i - 1][0] > row[0]) {
+      points[i] = points[i - 1];
+      i--;
+    }
+    points[i] = row;
+  }
+  function flush(s) {
+    if (!s.first) return;
+    const {segment, index} = s;
+    size = 0;
+    include(s.first);
+    include(s.low);
+    include(s.high);
+    include(s.last);
+    for (let i = 0; i < size; i++) {
+      const row = points[i];
+      // Keep both ends of each flat run, never bridge gaps.
       const n = segment.length;
       if (n > 1 && segment[n - 2][index] === row[index] && segment[n - 1][index] === row[index]) {
         segment[n - 1] = row;
       } else segment.push(row);
     }
-    group = null;
+    s.first = null;
   }
-  function split() {
-    flush();
-    if (segment.length) segments.push(segment);
-    segment = [];
-  }
-  for (const row of rows) {
-    const at = row[0], value = row[index];
-    if (at < start || at > end) continue;
-    if (!Number.isFinite(value)) { split(); continue; }
-    if (lastTime !== null && at - lastTime > 3) split();
-    lastTime = at;
-    count++;
-    sum += value;
-    peak = Math.max(peak ?? 0, value);
-    const bucket = Math.floor((at - start) / (end - start) * buckets);
-    if (group?.bucket !== bucket) {
-      flush();
-      group = {bucket, first: row, low: row, high: row, last: row};
+  function split(s) {
+    flush(s);
+    if (s.segment.length) {
+      s.segments.push(s.segment);
+      s.segment = [];
     }
-    group.last = row;
-    if (value < group.low[index]) group.low = row;
-    if (value > group.high[index]) group.high = row;
   }
-  split();
-  const unit = 10 ** (Math.floor(Math.log10(peak || 1)) - 1);
-  const max = fixedMax || Math.max(1, Math.ceil(peak / unit / 2) * unit * 2);
-  const x = at => +(1000 * (at - start) / (end - start)).toFixed(2);
-  const y = n => +(100 - Math.min(1, n / max) * 100).toFixed(2);
-  let line = '', area = '';
-  for (const points of segments) {
-    const path = 'M' + points.map(r => `${x(r[0])},${y(r[index])}`).join('L');
-    line += points.length === 1 ? path + 'h0.1' : path;
-    area += `${path}V100H${x(points[0][0])}Z`;
+  let lastTime = null;
+  for (const row of rows) {
+    const at = row[0];
+    if (at < start || at > end) continue;
+    const gap = lastTime !== null && at - lastTime > 3;
+    lastTime = at;
+    const bucket = Math.floor((at - start) / (end - start) * buckets);
+    for (const s of series) {
+      const value = row[s.index];
+      if (!Number.isFinite(value)) {
+        if (s.first) split(s);
+        continue;
+      }
+      if (gap) split(s);
+      if (!spark) {
+        s.count++;
+        s.sum += value;
+      }
+      if (!spark || !s.fixedMax) s.peak = Math.max(s.peak, value);
+      if (!s.first || s.bucket !== bucket) {
+        flush(s);
+        s.bucket = bucket;
+        s.first = s.low = s.high = row;
+      }
+      s.last = row;
+      if (value < s.low[s.index]) s.low = row;
+      if (value > s.high[s.index]) s.high = row;
+    }
   }
-  return {line, area, peak, max, mean: count ? sum / count : null, x, y};
+  return series.map(s => {
+    split(s);
+    const {index, segments, count, sum, fixedMax} = s;
+    const peak = spark || count ? s.peak : null;
+    const unit = 10 ** (Math.floor(Math.log10(peak || 1)) - 1);
+    const max = fixedMax || Math.max(1, Math.ceil(peak / unit / 2) * unit * 2);
+    const x = at => +(1000 * (at - start) / (end - start)).toFixed(2);
+    const y = n => +(100 - Math.min(1, n / max) * 100).toFixed(2);
+    let line = '', area = '';
+    for (const points of segments) {
+      const path = 'M' + points.map(r => `${x(r[0])},${y(r[index])}`).join('L');
+      line += points.length === 1 ? path + 'h0.1' : path;
+      if (!spark) area += `${path}V100H${x(points[0][0])}Z`;
+    }
+    return spark ? line : {line, area, peak, max, mean: count ? sum / count : null, x, y};
+  });
 }
 
 export function nearest(rows, at) {

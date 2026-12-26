@@ -115,6 +115,33 @@ test('actual Client and Host gateways: strict request, current resident only, nu
   assert.equal(client.remote[SERVICE], undefined);
 });
 
+test('long windows keep the last 20,000 positions aligned across sparse and invalid columns', async t => {
+  const end = Math.floor(Date.now() / 1000);
+  const times = Array.from({length: 20001}, (_, i) => end - 50 + i / 400);
+  const {invoke} = gateway(t, () => Response.json({
+    t: times, c: {busy0: [0, 0.3, -1], busy1: [0, 'bad', 0.6]},
+    live: {models: [], cards: [{card: 1}, {card: 0}]},
+  }));
+  const {service} = await invoke();
+  assert.equal(service.rows.length, 20000);
+  assert.deepEqual(service.rows[0], [times[1], null, 0.3]);
+  assert.deepEqual(service.rows[1], [times[2], 0.6, null]);
+  assert.deepEqual(service.rows.at(-1), [end, null, null]);
+});
+
+test('only the ten newest in-range completions are projected, with stable ties and private fields stripped', async t => {
+  const now = Math.floor(Date.now() / 1000);
+  const requests = [null, [], {at: 'invalid'}, {at: (now + 32) * 1000}, {at: (now - 61) * 1000},
+    ...Array.from({length: 100}, (_, i) => ({id: i, at: (now - (i % 31)) * 1000, prompt: fixtureKey})),
+    {id: fixtureKey, at: now * 1000, tps: 0}];
+  const {invoke} = gateway(t, url => Response.json(url.searchParams.has('model') ? {live: {}, requests} :
+    {live: {models: [{id: 'm', state: 'resident'}]}}));
+  const {model} = await invoke();
+  assert.deepEqual(model.recent.map(r => r.id), ['0', '31', '62', '93', null, '1', '32', '63', '94', '2']);
+  assert.deepEqual(model.recent[4], {id: null, tps: 0, at: now, state: 'done'});
+  assert.ok(!JSON.stringify(model).includes(fixtureKey));
+});
+
 test('non-owner, unrecognized options, and unsupported ranges fail closed', async t => {
   const {invoke, keys} = gateway(t, () => assert.fail('Unexpected request'));
   assert.deepEqual(await invoke(query, 'guest'), {error: 'denied'});

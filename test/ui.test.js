@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {PACKAGE, descriptor, monitorOrigin, parseAddress} from '../src/contract.js';
 import english from '../src/english.json' with {type: 'json'};
+import * as graphs from '../src/plot.js';
 
 // DSH supplies React at runtime. Exercise the actual settings component and its
 // handlers without a browser, an installed plugin or a live settings service.
@@ -94,26 +95,47 @@ test('sync requires a valid private address, a valid port and write access', asy
   assert.deepEqual(writes, [{revision: 1, ipAddress: '192.168.1.2', port: 8080, autoSync: true}]);
 });
 
-test('draft positions keep the header outside the focusable overflow body and retain every row', () => {
+function renderMonitor(view, components) {
   const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
   let Monitor;
-  const view = {id: 'test', service: {}, model: {draft: [], rows: []}};
   const createPlugin = runInNewContext(client + '\ncreatePlugin', {
-    PACKAGE, descriptor, monitorOrigin, RANGES: [300], registerSettings() {},
+    ...graphs, PACKAGE, descriptor, monitorOrigin, RANGES: [300], registerSettings() {},
     mountMonitor(ctx, pkg, desc, mount) { mount({locale: {bind: () => key => english[key]}}); },
     registerPanel(ctx, panel, t, icon, components) { Monitor = components(ctx, t); },
     panelDisplay: () => ({view, displayedRange: 300}),
   });
   const React = {
-    useState: value => [value, () => {}], useEffect() {},
+    useState: value => [value, () => {}], useEffect() {}, useMemo: make => make(),
     createElement(tag, props, ...children) {
-      if (typeof tag === 'function' && ['Dashboard', 'Speculation', 'Card'].includes(tag.name)) {
-        return tag({...props, children});
-      }
+      if (typeof tag === 'function' && components.includes(tag.name)) return tag({...props, children});
       return {tag, ...props, children};
     },
   };
   createPlugin(React, '', english).apply({effect() {}});
+  return Monitor({usePanelInfo: () => true, useMonitorIp: () => '192.168.1.1', useMonitorPort: () => 8080});
+}
+
+test('model sparklines share one history scan but keep independent scales and gaps', () => {
+  const rows = [[0, 0, 0, 1, 3, 10, .1, null, 1], [1, 0, 0, null, 4, 5, .2, .6, 2], [2, 0, 0, 2, 4, 15, .8, .9, 0]];
+  let scans = 0;
+  const tracked = new Proxy(rows, {get(target, key) {
+    if (key === '0') scans++;
+    return target[key];
+  }});
+  const view = {id: 'test', start: 0, end: 300, service: {}, model: {draft: [], rows: tracked, kv_bytes_total: 20}};
+  const tree = renderMonitor(view, ['Dashboard', 'Workload', 'Speculation', 'Card', 'Stat', 'Meter', 'Spark']);
+  const paths = [];
+  function visit(node) {
+    if (node?.className === 'rd-spark') paths.push(node.children[0].d);
+    node?.children?.flat().forEach(visit);
+  }
+  visit(tree);
+  assert.deepEqual(paths, [0, 0, 20, 1, 1, 0].map((max, i) => graphs.plot(rows, i + 3, 0, 300, 60, max).line));
+  assert.equal(scans, 1);
+});
+
+test('draft positions keep the header outside the focusable overflow body and retain every row', () => {
+  const view = {id: 'test', service: {}, model: {draft: [], rows: []}};
   function find(node, tag) {
     if (node?.tag === tag) return node;
     for (const child of node?.children?.flat() ?? []) {
@@ -123,7 +145,7 @@ test('draft positions keep the header outside the focusable overflow body and re
   }
   for (const n of [0, 1, 6, 7, 15]) {
     view.model.draft = Array.from({length: n}, () => ({accepted: 1, reached: 2, rate: 0.5}));
-    const table = find(Monitor({usePanelInfo: () => true, useMonitorIp: () => '192.168.1.1', useMonitorPort: () => 8080}), 'table');
+    const table = find(renderMonitor(view, ['Dashboard', 'Speculation', 'Card']), 'table');
     assert.equal(Boolean(table), n > 0);
     if (!n) continue;
     const [head, body] = table.children;

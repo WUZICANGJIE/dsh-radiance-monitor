@@ -95,12 +95,10 @@ function createPlugin(React, css, english) {
       return h('section', {className: 'rd-card rd-section-' + title}, h('h3', null, t(title)), children);
     }
     function Meter({label, value, ratio, trend}) {
-      return wrap('rd-meter', wrap('rd-pair', span('rd-muted', label), trend && h(Spark, trend), h('b', null, value)),
+      return wrap('rd-meter', wrap('rd-pair', span('rd-muted', label), trend != null && h(Spark, {line: trend}), h('b', null, value)),
         wrap('rd-track', valid(ratio) && h('div', {style: {width: Math.min(100, Math.max(0, ratio * 100)) + '%'}})));
     }
-    function Spark({view, index, service, max}) {
-      const rows = (service ? view.service : view.model)?.rows ?? [];
-      const {line} = plot(rows, index, view.start, view.end, 60, max);
+    function Spark({line}) {
       return h('svg', {'aria-hidden': true, className: 'rd-spark', viewBox: '0 -6 1000 112', preserveAspectRatio: 'none'},
         line && h('path', {d: line, fill: 'none', stroke: 'currentColor', strokeWidth: 1.35,
           vectorEffect: 'non-scaling-stroke', strokeLinejoin: 'round', strokeLinecap: 'round'}));
@@ -108,9 +106,10 @@ function createPlugin(React, css, english) {
     function Stat({title, value, trend, unit}) {
       return wrap('rd-stat', span('rd-muted', t(title)), wrap('rd-stat-line', h('strong', {title: value}, value),
         unit && span('rd-muted', value === na ? '' : unit),
-        trend && h(Spark, trend)));
+        trend != null && h(Spark, {line: trend})));
     }
 
+    const rate = n => n >= 1000000 ? small.format(n) : metric(n);
     function Chart({view, name, column, current, stale}) {
       const {start, end} = view;
       const rows = view.model?.rows ?? [];
@@ -132,46 +131,56 @@ function createPlugin(React, css, english) {
         event.preventDefault();
         setCursor(moveCursor(rows, column, start, end, cursor, event.key));
       };
-      const label = n => n >= 1000 ? small.format(n) : num(n);
-      const rate = n => n >= 1000000 ? small.format(n) : metric(n);
-      const ago = seconds => '−' + (seconds >= 60 ? Math.floor(seconds / 60) + t('minutes') : '') +
-        (seconds % 60 ? seconds % 60 + t('seconds') : '');
-      const windowSeconds = Math.round(end - start);
+      // Cursor updates only change the readout and crosshair, not the SVG or axes.
+      const {summary, yAxis, svg, xAxis} = useMemo(() => {
+        const label = n => n >= 1000 ? small.format(n) : num(n);
+        const ago = seconds => '−' + (seconds >= 60 ? Math.floor(seconds / 60) + t('minutes') : '') +
+          (seconds % 60 ? seconds % 60 + t('seconds') : '');
+        const windowSeconds = Math.round(end - start);
+        return {
+          summary: span('rd-summary', t('average'), h('b', {title: num(graph.mean)}, rate(graph.mean)),
+            t('peak'), h('b', {title: num(graph.peak)}, rate(graph.peak))),
+          yAxis: wrap('rd-y', ...[graph.max, graph.max / 2, 0].map((n, index) => h('span', {key: index}, label(n)))),
+          svg: h('svg', {viewBox: '0 0 1000 100', preserveAspectRatio: 'none', 'aria-hidden': true},
+            h('defs', null, h('linearGradient', {id: paint, x1: '0%', y1: '0%', x2: '0%', y2: '100%'},
+              h('stop', {offset: '0%', stopColor: 'currentColor', stopOpacity: .13}),
+              h('stop', {offset: '100%', stopColor: 'currentColor', stopOpacity: 0}))),
+            h('path', {d: 'M0 0H1000M0 50H1000M0 100H1000', className: 'rd-gridline', vectorEffect: 'non-scaling-stroke'}),
+            graph.line && h('path', {d: graph.area, fill: `url(#${paint})`}),
+            graph.line && h('path', {d: graph.line, stroke: 'currentColor', fill: 'none', strokeWidth: 1.7,
+              strokeLinejoin: 'round', strokeLinecap: 'round', vectorEffect: 'non-scaling-stroke'})),
+          xAxis: wrap('rd-x', h('span', {title: time(start)}, stale ? time(start) : ago(windowSeconds)),
+            h('span', {title: time((start + end) / 2)}, stale ? time((start + end) / 2) : ago(windowSeconds / 2)),
+            h('span', {title: time(end)}, stale ? time(end) : t('now'))),
+        };
+      }, [graph, paint, start, end, stale]);
       return h('section', {className: 'rd-card rd-chart rd-' + name},
         wrap('rd-pair', h('h3', null, span('rd-dot'), t(name)),
           span('rd-readout', readout)),
         wrap('rd-chart-meta', wrap('rd-current', h('strong', {title: num(speed)}, rate(speed)), span('rd-muted', t('speed'))),
-          span('rd-summary', t('average'), h('b', {title: num(graph.mean)}, rate(graph.mean)), t('peak'), h('b', {title: num(graph.peak)}, rate(graph.peak)))),
-        wrap('rd-graph',
-          wrap('rd-y', ...[graph.max, graph.max / 2, 0].map((n, index) => h('span', {key: index}, label(n)))),
+          summary),
+        wrap('rd-graph', yAxis,
           h('div', {className: 'rd-plot', tabIndex: graph.line ? 0 : undefined, onPointerMove: graph.line ? onMove : undefined,
             onPointerLeave: endPointer, onPointerCancel: endPointer, onBlur: () => setCursor(null), onKeyDown: graph.line ? onKey : undefined,
             role: 'img', 'aria-label': `${t(name)}: ${num(speed)} ${t('speed')}. ${readout ?? t(graph.line ? 'inspect' : 'noHistory')}`},
-            h('svg', {viewBox: '0 0 1000 100', preserveAspectRatio: 'none', 'aria-hidden': true},
-              h('defs', null, h('linearGradient', {id: paint, x1: '0%', y1: '0%', x2: '0%', y2: '100%'},
-                h('stop', {offset: '0%', stopColor: 'currentColor', stopOpacity: .13}),
-                h('stop', {offset: '100%', stopColor: 'currentColor', stopOpacity: 0}))),
-              h('path', {d: 'M0 0H1000M0 50H1000M0 100H1000', className: 'rd-gridline', vectorEffect: 'non-scaling-stroke'}),
-              graph.line && h('path', {d: graph.area, fill: `url(#${paint})`}),
-              graph.line && h('path', {d: graph.line, stroke: 'currentColor', fill: 'none', strokeWidth: 1.7,
-                strokeLinejoin: 'round', strokeLinecap: 'round', vectorEffect: 'non-scaling-stroke'})),
+            svg,
             !graph.line && span('rd-nopoints', t('noHistory')),
             pos !== null && h('div', {className: 'rd-cross', style: {left: pos + '%'}},
               hit && h('i', {style: {top: graph.y(hit[column]) + '%'}}))),
-          wrap('rd-x', h('span', {title: time(start)}, stale ? time(start) : ago(windowSeconds)),
-            h('span', {title: time((start + end) / 2)}, stale ? time((start + end) / 2) : ago(windowSeconds / 2)),
-            h('span', {title: time(end)}, stale ? time(end) : t('now')))));
+          xAxis));
     }
 
     function Hardware({view}) {
       const {cards, host} = view.service;
+      const trends = useMemo(() => cards?.length
+        ? sparklines(view.service.rows ?? [], 1, view.start, view.end, cards.map(() => 1)) : [], [view]);
       return h(Card, {title: 'hardware'},
         !cards ? span('rd-muted', na) : !cards.length ? span('rd-muted', t('noGpu')) : cards.map((c, i) => {
           const used = valid(c.free_bytes) && valid(c.vram_bytes) && c.free_bytes <= c.vram_bytes ? c.vram_bytes - c.free_bytes : null;
           return h('div', {className: 'rd-gpu', key: i},
             wrap('rd-device', span('rd-chip', t('gpu'), ' ', num(c.card)), h('b', null, c.name ?? na)),
             wrap('rd-stats',
-              h(Stat, {title: 'busy', value: percent(c.busy), trend: {view, index: i + 1, service: true, max: 1}}),
+              h(Stat, {title: 'busy', value: percent(c.busy), trend: trends[i]}),
               h(Stat, {title: 'temperature', value: metric(c.temp_c), unit: '°C'}),
               h(Stat, {title: 'power', value: metric(c.power_w), unit: 'W'})),
             h(Meter, {label: t('vram'), value: units(used, c.vram_bytes), ratio: frac(used, c.vram_bytes)}));
@@ -179,27 +188,27 @@ function createPlugin(React, css, english) {
         h(Meter, {label: t('ram'), value: units(host.held_bytes, host.budget_bytes), ratio: frac(host.held_bytes, host.budget_bytes)}));
     }
 
-    function Workload({view}) {
+    function Workload({view, trends}) {
       const m = view.model;
       return h(Card, {title: 'workload'},
-        wrap('rd-stats', h(Stat, {title: 'running', value: num(m?.running), trend: {view, index: 3}}),
-          h(Stat, {title: 'waiting', value: num(m?.waiting), trend: {view, index: 4}}),
+        wrap('rd-stats', h(Stat, {title: 'running', value: num(m?.running), trend: trends[0]}),
+          h(Stat, {title: 'waiting', value: num(m?.waiting), trend: trends[1]}),
           h(Stat, {title: 'limit', value: num(m?.max_num_seqs)})),
         h(Meter, {label: t('kv'), value: units(m?.kv_bytes_used, m?.kv_bytes_total), ratio: frac(m?.kv_bytes_used, m?.kv_bytes_total),
-          trend: {view, index: 5, max: m?.kv_bytes_total}}),
+          trend: trends[2]}),
         h(Meter, {label: t('kvTokens'), value: `${num(m?.kv_tokens_used)} / ${num(m?.kv_tokens_total)}`,
           ratio: frac(m?.kv_tokens_used, m?.kv_tokens_total)}),
         wrap('rd-stats rd-two',
-          h(Stat, {title: 'prefix', value: percent(m?.prefix_hit_rate), trend: {view, index: 6, max: 1}}),
+          h(Stat, {title: 'prefix', value: percent(m?.prefix_hit_rate), trend: trends[3]}),
           h(Stat, {title: 'cached', value: num(m?.kv_tokens_cached)})));
     }
 
-    function Speculation({view}) {
+    function Speculation({view, trends}) {
       const m = view.model;
       return h(Card, {title: 'spec'},
         wrap('rd-stats rd-two',
-          h(Stat, {title: 'acceptance', value: percent(m?.draft_accept), trend: {view, index: 7, max: 1}}),
-          h(Stat, {title: 'perStep', value: metric(m?.rows.at(-1)?.[8]), trend: {view, index: 8}})),
+          h(Stat, {title: 'acceptance', value: percent(m?.draft_accept), trend: trends[4]}),
+          h(Stat, {title: 'perStep', value: metric(m?.rows.at(-1)?.[8]), trend: trends[5]})),
         m?.draft.length ? h('div', {className: 'rd-table-window', role: 'region', 'aria-label': t('spec')},
           h('table', null,
             h('thead', null, h('tr', null, ...['position', 'accepted', 'rate'].map(k => h('th', {key: k}, t(k))))),
@@ -251,6 +260,8 @@ function createPlugin(React, css, english) {
           request: (q, signal) => ctx.remote[SERVICE].history(q, signal),
           publish: next => setResult(prev => panelResult(prev, next, range, model))});
       }, [selected, range, model, origin]);
+      const trends = useMemo(() => view?.id ? sparklines(view.model?.rows ?? [], 3, view.start, view.end,
+        [0, 0, view.model?.kv_bytes_total, 1, 1, 0]) : [], [view]);
       const service = view?.service;
       const current = view?.id ? service?.models?.find(m => m.id === view.id) : null;
       const choices = (service?.models ?? []).filter(m => m.state === 'resident' && m.id).map(m => m.id);
@@ -295,8 +306,8 @@ function createPlugin(React, css, english) {
               view.id ? h('div', {className: 'rd-grid' + (switching || !view.model ? ' rd-pending-model' : ''), 'aria-busy': loading},
                 h(Chart, {key: `decode:${view.id}:${view.model?.started_at}`, view, name: 'decode', column: 1, current: view.model?.decode_tps, stale}),
                 h(Chart, {key: `prefill:${view.id}:${view.model?.started_at}`, view, name: 'prefill', column: 2, current: view.model?.prefill_tps, stale}),
-                h(Hardware, {view}), h(Workload, {view}),
-                h(Requests, {view}), h(Speculation, {view})) :
+                h(Hardware, {view}), h(Workload, {view, trends}),
+                h(Requests, {view}), h(Speculation, {view, trends})) :
                 h(React.Fragment, null, wrap('rd-muted', t('noModelNote')), h(Hardware, {view})),
               h(Models, {models: service.models})))));
     }

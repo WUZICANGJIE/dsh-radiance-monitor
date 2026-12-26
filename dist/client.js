@@ -48,6 +48,25 @@ const descriptor = {
 
 // The lifetime of all samples, cursors and timers is one mounted page effect.
 function mergeRows(old, fresh, start) {
+  // Polls normally append in time order, possibly repeating the cursor.
+  // Keep the last value at each timestamp without mutating the displayed frame.
+  const rows = new Array(old.length + fresh.length);
+  let size = 0, last;
+  for (const batch of [old, fresh]) {
+    for (const row of batch) {
+      const at = row[0];
+      if (!(at >= start)) continue;
+      if (at < last) return mergeUnsorted(old, fresh, start);
+      if (at === last) size--;
+      rows[size++] = row;
+      last = at;
+    }
+  }
+  rows.length = size;
+  return size > 20000 ? rows.slice(-20000) : rows;
+}
+
+function mergeUnsorted(old, fresh, start) {
   const unique = new Map();
   for (const batch of [old, fresh]) {
     for (const row of batch) if (row[0] >= start) unique.set(row[0], row);
@@ -213,61 +232,101 @@ function requestRows(model) {
 // Build SVG paths on a fixed grid. Keep both extrema in each time bucket so
 // a short prefill burst survives a one-hour window. A null always breaks a path.
 function plot(rows, index, start, end, buckets, fixedMax = 0) {
-  let peak = null;
-  let sum = 0;
-  let count = 0;
-  let lastTime = null;
-  const segments = [];
-  let segment = [];
-  let group;
-  function flush() {
-    if (!group) return;
-    const points = [group.first, group.low, group.high, group.last];
-    for (const row of new Set(points.sort((a, b) => a[0] - b[0]))) {
-      // An idle series has hundreds of interior points whose X coordinates
-      // change on every poll. Keep both ends of each flat run, never bridge gaps.
+  return plotColumns(rows, index, start, end, buckets, [fixedMax], false)[0];
+}
+
+function sparklines(rows, firstColumn, start, end, maxima) {
+  return plotColumns(rows, firstColumn, start, end, 60, maxima, true);
+}
+
+// Adjacent columns share timestamps and buckets, not gaps or scales.
+function plotColumns(rows, firstColumn, start, end, buckets, maxima, spark) {
+  const series = maxima.map((fixedMax, i) => ({
+    index: firstColumn + i, fixedMax, peak: 0, sum: 0, count: 0,
+    bucket: null, first: null, low: null, high: null, last: null, segments: [], segment: [],
+  }));
+  // At most four distinct points. Reuse the same small buffer across buckets.
+  const points = [];
+  let size = 0;
+  function include(row) {
+    for (let i = 0; i < size; i++) if (points[i] === row) return;
+    let i = size++;
+    while (i && points[i - 1][0] > row[0]) {
+      points[i] = points[i - 1];
+      i--;
+    }
+    points[i] = row;
+  }
+  function flush(s) {
+    if (!s.first) return;
+    const {segment, index} = s;
+    size = 0;
+    include(s.first);
+    include(s.low);
+    include(s.high);
+    include(s.last);
+    for (let i = 0; i < size; i++) {
+      const row = points[i];
+      // Keep both ends of each flat run, never bridge gaps.
       const n = segment.length;
       if (n > 1 && segment[n - 2][index] === row[index] && segment[n - 1][index] === row[index]) {
         segment[n - 1] = row;
       } else segment.push(row);
     }
-    group = null;
+    s.first = null;
   }
-  function split() {
-    flush();
-    if (segment.length) segments.push(segment);
-    segment = [];
-  }
-  for (const row of rows) {
-    const at = row[0], value = row[index];
-    if (at < start || at > end) continue;
-    if (!Number.isFinite(value)) { split(); continue; }
-    if (lastTime !== null && at - lastTime > 3) split();
-    lastTime = at;
-    count++;
-    sum += value;
-    peak = Math.max(peak ?? 0, value);
-    const bucket = Math.floor((at - start) / (end - start) * buckets);
-    if (group?.bucket !== bucket) {
-      flush();
-      group = {bucket, first: row, low: row, high: row, last: row};
+  function split(s) {
+    flush(s);
+    if (s.segment.length) {
+      s.segments.push(s.segment);
+      s.segment = [];
     }
-    group.last = row;
-    if (value < group.low[index]) group.low = row;
-    if (value > group.high[index]) group.high = row;
   }
-  split();
-  const unit = 10 ** (Math.floor(Math.log10(peak || 1)) - 1);
-  const max = fixedMax || Math.max(1, Math.ceil(peak / unit / 2) * unit * 2);
-  const x = at => +(1000 * (at - start) / (end - start)).toFixed(2);
-  const y = n => +(100 - Math.min(1, n / max) * 100).toFixed(2);
-  let line = '', area = '';
-  for (const points of segments) {
-    const path = 'M' + points.map(r => `${x(r[0])},${y(r[index])}`).join('L');
-    line += points.length === 1 ? path + 'h0.1' : path;
-    area += `${path}V100H${x(points[0][0])}Z`;
+  let lastTime = null;
+  for (const row of rows) {
+    const at = row[0];
+    if (at < start || at > end) continue;
+    const gap = lastTime !== null && at - lastTime > 3;
+    lastTime = at;
+    const bucket = Math.floor((at - start) / (end - start) * buckets);
+    for (const s of series) {
+      const value = row[s.index];
+      if (!Number.isFinite(value)) {
+        if (s.first) split(s);
+        continue;
+      }
+      if (gap) split(s);
+      if (!spark) {
+        s.count++;
+        s.sum += value;
+      }
+      if (!spark || !s.fixedMax) s.peak = Math.max(s.peak, value);
+      if (!s.first || s.bucket !== bucket) {
+        flush(s);
+        s.bucket = bucket;
+        s.first = s.low = s.high = row;
+      }
+      s.last = row;
+      if (value < s.low[s.index]) s.low = row;
+      if (value > s.high[s.index]) s.high = row;
+    }
   }
-  return {line, area, peak, max, mean: count ? sum / count : null, x, y};
+  return series.map(s => {
+    split(s);
+    const {index, segments, count, sum, fixedMax} = s;
+    const peak = spark || count ? s.peak : null;
+    const unit = 10 ** (Math.floor(Math.log10(peak || 1)) - 1);
+    const max = fixedMax || Math.max(1, Math.ceil(peak / unit / 2) * unit * 2);
+    const x = at => +(1000 * (at - start) / (end - start)).toFixed(2);
+    const y = n => +(100 - Math.min(1, n / max) * 100).toFixed(2);
+    let line = '', area = '';
+    for (const points of segments) {
+      const path = 'M' + points.map(r => `${x(r[0])},${y(r[index])}`).join('L');
+      line += points.length === 1 ? path + 'h0.1' : path;
+      if (!spark) area += `${path}V100H${x(points[0][0])}Z`;
+    }
+    return spark ? line : {line, area, peak, max, mean: count ? sum / count : null, x, y};
+  });
 }
 
 function nearest(rows, at) {
@@ -483,12 +542,10 @@ function createPlugin(React, css, english) {
       return h('section', {className: 'rd-card rd-section-' + title}, h('h3', null, t(title)), children);
     }
     function Meter({label, value, ratio, trend}) {
-      return wrap('rd-meter', wrap('rd-pair', span('rd-muted', label), trend && h(Spark, trend), h('b', null, value)),
+      return wrap('rd-meter', wrap('rd-pair', span('rd-muted', label), trend != null && h(Spark, {line: trend}), h('b', null, value)),
         wrap('rd-track', valid(ratio) && h('div', {style: {width: Math.min(100, Math.max(0, ratio * 100)) + '%'}})));
     }
-    function Spark({view, index, service, max}) {
-      const rows = (service ? view.service : view.model)?.rows ?? [];
-      const {line} = plot(rows, index, view.start, view.end, 60, max);
+    function Spark({line}) {
       return h('svg', {'aria-hidden': true, className: 'rd-spark', viewBox: '0 -6 1000 112', preserveAspectRatio: 'none'},
         line && h('path', {d: line, fill: 'none', stroke: 'currentColor', strokeWidth: 1.35,
           vectorEffect: 'non-scaling-stroke', strokeLinejoin: 'round', strokeLinecap: 'round'}));
@@ -496,9 +553,10 @@ function createPlugin(React, css, english) {
     function Stat({title, value, trend, unit}) {
       return wrap('rd-stat', span('rd-muted', t(title)), wrap('rd-stat-line', h('strong', {title: value}, value),
         unit && span('rd-muted', value === na ? '' : unit),
-        trend && h(Spark, trend)));
+        trend != null && h(Spark, {line: trend})));
     }
 
+    const rate = n => n >= 1000000 ? small.format(n) : metric(n);
     function Chart({view, name, column, current, stale}) {
       const {start, end} = view;
       const rows = view.model?.rows ?? [];
@@ -520,46 +578,56 @@ function createPlugin(React, css, english) {
         event.preventDefault();
         setCursor(moveCursor(rows, column, start, end, cursor, event.key));
       };
-      const label = n => n >= 1000 ? small.format(n) : num(n);
-      const rate = n => n >= 1000000 ? small.format(n) : metric(n);
-      const ago = seconds => '−' + (seconds >= 60 ? Math.floor(seconds / 60) + t('minutes') : '') +
-        (seconds % 60 ? seconds % 60 + t('seconds') : '');
-      const windowSeconds = Math.round(end - start);
+      // Cursor updates only change the readout and crosshair, not the SVG or axes.
+      const {summary, yAxis, svg, xAxis} = useMemo(() => {
+        const label = n => n >= 1000 ? small.format(n) : num(n);
+        const ago = seconds => '−' + (seconds >= 60 ? Math.floor(seconds / 60) + t('minutes') : '') +
+          (seconds % 60 ? seconds % 60 + t('seconds') : '');
+        const windowSeconds = Math.round(end - start);
+        return {
+          summary: span('rd-summary', t('average'), h('b', {title: num(graph.mean)}, rate(graph.mean)),
+            t('peak'), h('b', {title: num(graph.peak)}, rate(graph.peak))),
+          yAxis: wrap('rd-y', ...[graph.max, graph.max / 2, 0].map((n, index) => h('span', {key: index}, label(n)))),
+          svg: h('svg', {viewBox: '0 0 1000 100', preserveAspectRatio: 'none', 'aria-hidden': true},
+            h('defs', null, h('linearGradient', {id: paint, x1: '0%', y1: '0%', x2: '0%', y2: '100%'},
+              h('stop', {offset: '0%', stopColor: 'currentColor', stopOpacity: .13}),
+              h('stop', {offset: '100%', stopColor: 'currentColor', stopOpacity: 0}))),
+            h('path', {d: 'M0 0H1000M0 50H1000M0 100H1000', className: 'rd-gridline', vectorEffect: 'non-scaling-stroke'}),
+            graph.line && h('path', {d: graph.area, fill: `url(#${paint})`}),
+            graph.line && h('path', {d: graph.line, stroke: 'currentColor', fill: 'none', strokeWidth: 1.7,
+              strokeLinejoin: 'round', strokeLinecap: 'round', vectorEffect: 'non-scaling-stroke'})),
+          xAxis: wrap('rd-x', h('span', {title: time(start)}, stale ? time(start) : ago(windowSeconds)),
+            h('span', {title: time((start + end) / 2)}, stale ? time((start + end) / 2) : ago(windowSeconds / 2)),
+            h('span', {title: time(end)}, stale ? time(end) : t('now'))),
+        };
+      }, [graph, paint, start, end, stale]);
       return h('section', {className: 'rd-card rd-chart rd-' + name},
         wrap('rd-pair', h('h3', null, span('rd-dot'), t(name)),
           span('rd-readout', readout)),
         wrap('rd-chart-meta', wrap('rd-current', h('strong', {title: num(speed)}, rate(speed)), span('rd-muted', t('speed'))),
-          span('rd-summary', t('average'), h('b', {title: num(graph.mean)}, rate(graph.mean)), t('peak'), h('b', {title: num(graph.peak)}, rate(graph.peak)))),
-        wrap('rd-graph',
-          wrap('rd-y', ...[graph.max, graph.max / 2, 0].map((n, index) => h('span', {key: index}, label(n)))),
+          summary),
+        wrap('rd-graph', yAxis,
           h('div', {className: 'rd-plot', tabIndex: graph.line ? 0 : undefined, onPointerMove: graph.line ? onMove : undefined,
             onPointerLeave: endPointer, onPointerCancel: endPointer, onBlur: () => setCursor(null), onKeyDown: graph.line ? onKey : undefined,
             role: 'img', 'aria-label': `${t(name)}: ${num(speed)} ${t('speed')}. ${readout ?? t(graph.line ? 'inspect' : 'noHistory')}`},
-            h('svg', {viewBox: '0 0 1000 100', preserveAspectRatio: 'none', 'aria-hidden': true},
-              h('defs', null, h('linearGradient', {id: paint, x1: '0%', y1: '0%', x2: '0%', y2: '100%'},
-                h('stop', {offset: '0%', stopColor: 'currentColor', stopOpacity: .13}),
-                h('stop', {offset: '100%', stopColor: 'currentColor', stopOpacity: 0}))),
-              h('path', {d: 'M0 0H1000M0 50H1000M0 100H1000', className: 'rd-gridline', vectorEffect: 'non-scaling-stroke'}),
-              graph.line && h('path', {d: graph.area, fill: `url(#${paint})`}),
-              graph.line && h('path', {d: graph.line, stroke: 'currentColor', fill: 'none', strokeWidth: 1.7,
-                strokeLinejoin: 'round', strokeLinecap: 'round', vectorEffect: 'non-scaling-stroke'})),
+            svg,
             !graph.line && span('rd-nopoints', t('noHistory')),
             pos !== null && h('div', {className: 'rd-cross', style: {left: pos + '%'}},
               hit && h('i', {style: {top: graph.y(hit[column]) + '%'}}))),
-          wrap('rd-x', h('span', {title: time(start)}, stale ? time(start) : ago(windowSeconds)),
-            h('span', {title: time((start + end) / 2)}, stale ? time((start + end) / 2) : ago(windowSeconds / 2)),
-            h('span', {title: time(end)}, stale ? time(end) : t('now')))));
+          xAxis));
     }
 
     function Hardware({view}) {
       const {cards, host} = view.service;
+      const trends = useMemo(() => cards?.length
+        ? sparklines(view.service.rows ?? [], 1, view.start, view.end, cards.map(() => 1)) : [], [view]);
       return h(Card, {title: 'hardware'},
         !cards ? span('rd-muted', na) : !cards.length ? span('rd-muted', t('noGpu')) : cards.map((c, i) => {
           const used = valid(c.free_bytes) && valid(c.vram_bytes) && c.free_bytes <= c.vram_bytes ? c.vram_bytes - c.free_bytes : null;
           return h('div', {className: 'rd-gpu', key: i},
             wrap('rd-device', span('rd-chip', t('gpu'), ' ', num(c.card)), h('b', null, c.name ?? na)),
             wrap('rd-stats',
-              h(Stat, {title: 'busy', value: percent(c.busy), trend: {view, index: i + 1, service: true, max: 1}}),
+              h(Stat, {title: 'busy', value: percent(c.busy), trend: trends[i]}),
               h(Stat, {title: 'temperature', value: metric(c.temp_c), unit: '°C'}),
               h(Stat, {title: 'power', value: metric(c.power_w), unit: 'W'})),
             h(Meter, {label: t('vram'), value: units(used, c.vram_bytes), ratio: frac(used, c.vram_bytes)}));
@@ -567,27 +635,27 @@ function createPlugin(React, css, english) {
         h(Meter, {label: t('ram'), value: units(host.held_bytes, host.budget_bytes), ratio: frac(host.held_bytes, host.budget_bytes)}));
     }
 
-    function Workload({view}) {
+    function Workload({view, trends}) {
       const m = view.model;
       return h(Card, {title: 'workload'},
-        wrap('rd-stats', h(Stat, {title: 'running', value: num(m?.running), trend: {view, index: 3}}),
-          h(Stat, {title: 'waiting', value: num(m?.waiting), trend: {view, index: 4}}),
+        wrap('rd-stats', h(Stat, {title: 'running', value: num(m?.running), trend: trends[0]}),
+          h(Stat, {title: 'waiting', value: num(m?.waiting), trend: trends[1]}),
           h(Stat, {title: 'limit', value: num(m?.max_num_seqs)})),
         h(Meter, {label: t('kv'), value: units(m?.kv_bytes_used, m?.kv_bytes_total), ratio: frac(m?.kv_bytes_used, m?.kv_bytes_total),
-          trend: {view, index: 5, max: m?.kv_bytes_total}}),
+          trend: trends[2]}),
         h(Meter, {label: t('kvTokens'), value: `${num(m?.kv_tokens_used)} / ${num(m?.kv_tokens_total)}`,
           ratio: frac(m?.kv_tokens_used, m?.kv_tokens_total)}),
         wrap('rd-stats rd-two',
-          h(Stat, {title: 'prefix', value: percent(m?.prefix_hit_rate), trend: {view, index: 6, max: 1}}),
+          h(Stat, {title: 'prefix', value: percent(m?.prefix_hit_rate), trend: trends[3]}),
           h(Stat, {title: 'cached', value: num(m?.kv_tokens_cached)})));
     }
 
-    function Speculation({view}) {
+    function Speculation({view, trends}) {
       const m = view.model;
       return h(Card, {title: 'spec'},
         wrap('rd-stats rd-two',
-          h(Stat, {title: 'acceptance', value: percent(m?.draft_accept), trend: {view, index: 7, max: 1}}),
-          h(Stat, {title: 'perStep', value: metric(m?.rows.at(-1)?.[8]), trend: {view, index: 8}})),
+          h(Stat, {title: 'acceptance', value: percent(m?.draft_accept), trend: trends[4]}),
+          h(Stat, {title: 'perStep', value: metric(m?.rows.at(-1)?.[8]), trend: trends[5]})),
         m?.draft.length ? h('div', {className: 'rd-table-window', role: 'region', 'aria-label': t('spec')},
           h('table', null,
             h('thead', null, h('tr', null, ...['position', 'accepted', 'rate'].map(k => h('th', {key: k}, t(k))))),
@@ -639,6 +707,8 @@ function createPlugin(React, css, english) {
           request: (q, signal) => ctx.remote[SERVICE].history(q, signal),
           publish: next => setResult(prev => panelResult(prev, next, range, model))});
       }, [selected, range, model, origin]);
+      const trends = useMemo(() => view?.id ? sparklines(view.model?.rows ?? [], 3, view.start, view.end,
+        [0, 0, view.model?.kv_bytes_total, 1, 1, 0]) : [], [view]);
       const service = view?.service;
       const current = view?.id ? service?.models?.find(m => m.id === view.id) : null;
       const choices = (service?.models ?? []).filter(m => m.state === 'resident' && m.id).map(m => m.id);
@@ -683,8 +753,8 @@ function createPlugin(React, css, english) {
               view.id ? h('div', {className: 'rd-grid' + (switching || !view.model ? ' rd-pending-model' : ''), 'aria-busy': loading},
                 h(Chart, {key: `decode:${view.id}:${view.model?.started_at}`, view, name: 'decode', column: 1, current: view.model?.decode_tps, stale}),
                 h(Chart, {key: `prefill:${view.id}:${view.model?.started_at}`, view, name: 'prefill', column: 2, current: view.model?.prefill_tps, stale}),
-                h(Hardware, {view}), h(Workload, {view}),
-                h(Requests, {view}), h(Speculation, {view})) :
+                h(Hardware, {view}), h(Workload, {view, trends}),
+                h(Requests, {view}), h(Speculation, {view, trends})) :
                 h(React.Fragment, null, wrap('rd-muted', t('noModelNote')), h(Hardware, {view})),
               h(Models, {models: service.models})))));
     }

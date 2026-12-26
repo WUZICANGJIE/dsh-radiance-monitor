@@ -65,7 +65,10 @@ function series(data, names, since, now) {
   const rows = [];
   for (let i = Math.max(0, t.length - 20000); i < t.length; i++) {
     if (Number.isFinite(t[i]) && t[i] >= since && t[i] <= now + 30) {
-      rows.push([t[i], ...columns.map(c => number(c[i]))]);
+      const row = new Array(columns.length + 1);
+      row[0] = t[i];
+      for (let j = 0; j < columns.length; j++) row[j + 1] = number(columns[j][i]);
+      rows.push(row);
     }
   }
   return rows;
@@ -101,12 +104,26 @@ function requestInfo(row, live, text) {
     at: !live && number(row.at) !== null ? row.at / 1000 : null};
 }
 
+// Keep a stable top ten even for unordered replies. Project only the winners.
+function recentRequests(rows, text, since, now) {
+  const latest = [];
+  for (const row of list(rows)) {
+    if (!record(row) || number(row.at) === null) continue;
+    const at = row.at / 1000;
+    if (at < since || at > now + 30) continue;
+    let i = latest.length;
+    while (i > 0 && latest[i - 1].at / 1000 < at) i--;
+    if (i === 10) continue;
+    if (latest.length === 10) latest.pop();
+    latest.splice(i, 0, row);
+  }
+  return latest.map(row => requestInfo(row, false, text));
+}
+
 function modelInfo(data, text, since, now) {
   const live = data.live;
   const requests = list(live?.requests).filter(record).map(r => requestInfo(r, true, text));
-  const recent = list(data.requests).filter(record).map(r => requestInfo(r, false, text))
-    .filter(r => r.at !== null && r.at >= since && r.at <= now + 30)
-    .sort((a, b) => b.at - a.at).slice(0, 10);
+  const recent = recentRequests(data.requests, text, since, now);
   return {
     ...fields(live, ['started_at', 'decode_tps', 'prefill_tps', 'running', 'waiting', 'max_num_seqs',
       'kv_bytes_used', 'kv_bytes_total', 'kv_tokens_used', 'kv_tokens_total', 'kv_tokens_cached',
