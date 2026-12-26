@@ -8,6 +8,7 @@ import * as graphs from '../src/plot.js';
 
 // DSH supplies React at runtime. Exercise the actual settings component and its
 // handlers without a browser, an installed plugin or a live settings service.
+const Switch = Symbol('DSH Switch');
 function settings(source, save) {
   const state = [];
   let cursor, Settings;
@@ -26,7 +27,7 @@ function settings(source, save) {
     PACKAGE, descriptor, monitorOrigin, parseAddress, mountMonitor() {},
     registerSettings(ctx, pkg, panel, component) { Settings = component; },
   });
-  createPlugin(React, '', english).apply({effect() {}});
+  createPlugin(React, '', english, Switch).apply({effect() {}});
   return () => {
     cursor = 0;
     const form = Settings({view: 'page', useRadianceConfig: select => select(source),
@@ -38,8 +39,10 @@ function settings(source, save) {
     }
     visit(form);
     const inputs = nodes.filter(n => n?.tag === 'input');
-    assert.deepEqual(inputs.map(n => n.type), ['text', 'text', 'checkbox']);
-    return {nodes, ip: inputs[0], port: inputs[1], toggle: inputs[2], button: nodes.find(n => n?.type === 'submit'),
+    const toggles = nodes.filter(n => n?.tag === Switch);
+    assert.equal(toggles.length, 1, 'use the host Switch');
+    assert.deepEqual(inputs.map(n => n.type), ['text', 'text']);
+    return {nodes, ip: inputs[0], port: inputs[1], toggle: toggles[0], button: nodes.find(n => n?.type === 'submit'),
       submit: () => form.onSubmit({preventDefault() {}})};
   };
 }
@@ -53,14 +56,15 @@ test('legacy settings default off and a switch-only edit uses the existing Save 
     return 'saved';
   });
   const {nodes, toggle, button} = render();
-  assert.equal(toggle.role, 'switch');
+  assert.equal(toggle.label, english.autoSync);
+  assert.ok(toggle.describedBy && nodes.some(n => n?.id === toggle.describedBy && n.children.includes(english.autoSyncHint)));
   assert.ok(nodes.includes('Auto Sync Models'));
   assert.ok(nodes.includes(english.autoSyncHint));
   assert.match(english.autoSyncHint, /replace.*DSH.*radiance.*(delet|remov)/i);
   assert.equal(toggle.checked, false);
   assert.equal(toggle.disabled, false);
   assert.equal(button.disabled, true);
-  toggle.onChange({target: {checked: true}});
+  toggle.onChange(true);
   assert.equal(writes.length, 0);
   assert.equal(render().button.disabled, false);
   const saving = render().submit();
@@ -80,7 +84,7 @@ test('sync requires a valid private address, a valid port and write access', asy
   assert.equal(render().toggle.disabled, true);
   render().ip.onChange({target: {value: ' 192.168.1.2 '}});
   assert.equal(render().toggle.disabled, false);
-  render().toggle.onChange({target: {checked: true}});
+  render().toggle.onChange(true);
   render().port.onChange({target: {value: '0'}});
   assert.equal(render().toggle.disabled, true);
   await render().submit();
@@ -111,7 +115,7 @@ function renderMonitor(view, components) {
       return {tag, ...props, children};
     },
   };
-  createPlugin(React, '', english).apply({effect() {}});
+  createPlugin(React, '', english, Switch).apply({effect() {}});
   return Monitor({usePanelInfo: () => true, useMonitorIp: () => '192.168.1.1', useMonitorPort: () => 8080});
 }
 

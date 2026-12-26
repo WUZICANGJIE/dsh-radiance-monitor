@@ -11,7 +11,7 @@
   .rd24-fields label:first-child {grid-column: 1 / -1}
 }
 .rd24-connection label {display: grid; min-width: 0; gap: 6px; font-size: 13px; line-height: 18px; font-weight: 500}
-.rd24-connection :is(input[type=text],button) {
+.rd24-connection :is(input[type=text],button[type=submit]) {
   box-sizing: border-box; height: 34px; width: 100%; min-width: 0; padding: 0 10px;
   border-radius: 8px; font: inherit; font-size: 14px; line-height: 20px;
 }
@@ -19,21 +19,10 @@
 .rd24-sync {grid-column: 1 / -1; margin-top: 4px}
 .rd24-sync label {grid-template-columns: 1fr auto; align-items: center}
 .rd24-sync > div {margin-top: 4px; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 18px}
-.rd24-sync input {
-  appearance: none; box-sizing: border-box; margin: 0; width: 34px; height: 20px; padding: 3px;
-  background: var(--dsw-alias-label-secondary); border: none; border-radius: 10px; cursor: pointer;
-}
-.rd24-sync input::before {content: ''; display: block; width: 14px; height: 14px; border-radius: 50%; background: var(--dsw-alias-bg-base)}
-.rd24-sync input:checked {background: var(--dsw-alias-brand-primary)}
-.rd24-sync input:checked::before {transform: translateX(14px)}
-@media (forced-colors: active) {
-  .rd24-sync input {appearance: auto}
-  .rd24-sync input::before {display: none}
-}
-.rd24-connection button {cursor: pointer; border: none; background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-base); font-weight: 500}
-.rd24-connection button:not(:disabled):hover {opacity: .86}
-.rd24-connection :disabled {cursor: default; opacity: .55}
-.rd24-connection :focus-visible {outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px}
+.rd24-connection button[type=submit] {cursor: pointer; border: none; background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-base); font-weight: 500}
+.rd24-connection button[type=submit]:not(:disabled):hover {opacity: .86}
+.rd24-connection :is(input,button[type=submit]):disabled {cursor: default; opacity: .55}
+.rd24-connection :is(input,button[type=submit]):focus-visible {outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px}
 .rd24-connection [role=alert] {grid-column: 1 / -1; color: var(--dsw-alias-state-warn-primary); font-size: 13px}
 .rd24-connection input[aria-invalid=true] {border-color: var(--dsw-alias-state-warn-primary)}
 .dsh-radiance-monitor {

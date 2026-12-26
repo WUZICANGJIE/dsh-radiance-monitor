@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     'use strict';
 ${modules.join('\n').replace(/^export (const|(?:async )?function) /gm, '$1 ')}
-    return createPlugin(require('react'), ${JSON.stringify(css)}, ${JSON.stringify(labels)});
+    return createPlugin(require('react'), ${JSON.stringify(css)}, ${JSON.stringify(labels)}, require('@deepseek-ai/dsh-client-ui-primitives').Switch);
   }
 });\n`;
 new Script(client, {filename: 'client.js'});

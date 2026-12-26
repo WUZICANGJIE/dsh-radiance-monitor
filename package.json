@@ -1,6 +1,6 @@
 {
   "name": "@wuzicangjie/dsh-radiance-monitor",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "type": "module",
   "description": "Native Radiance monitoring and optional model sync for DeepSeek Harness.",
   "exports": {
@@ -27,6 +27,7 @@
         "@deepseek-ai/dsh-api-remotes",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-primitives",
         "@deepseek-ai/dsh-client-ui-sidebar"
       ]
     }

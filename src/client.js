@@ -1,6 +1,6 @@
 // This source is assembled inside the ModuleLoader factory by build.mjs.
 // The dashboard is intentionally English in all DSH locales.
-function createPlugin(React, css, english) {
+function createPlugin(React, css, english, Switch) {
   const h = React.createElement;
   const {useState, useMemo, useEffect, useId} = React;
   const panel = PACKAGE + ':radiance';
@@ -66,10 +66,10 @@ function createPlugin(React, css, english) {
         h('button', {type: 'submit', disabled: locked || !changed, 'aria-live': 'polite'},
           t(busy ? 'saving' : feedback === 'saved' ? 'saved' : 'save')),
         wrap('rd24-sync',
-          h('label', null, t('autoSync'), h('input', {
-            type: 'checkbox', role: 'switch', checked: values.autoSync && !address.error, disabled: locked || !!address.error,
-            'aria-describedby': syncHintId,
-            onChange: e => { setDraft({...values, autoSync: e.target.checked}); setFeedback(null); },
+          h('label', null, t('autoSync'), h(Switch, {
+            label: t('autoSync'), describedBy: syncHintId,
+            checked: values.autoSync && !address.error, disabled: locked || !!address.error,
+            onChange: autoSync => { setDraft({...values, autoSync}); setFeedback(null); },
           })),
           h('div', {id: syncHintId}, t('autoSyncHint'))),
         error && h('span', {role: 'alert', id: alertId}, t(error))));
