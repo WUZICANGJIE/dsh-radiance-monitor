@@ -1,8 +1,11 @@
 import Schema from '@deepseek-ai/schemastery';
+import {chatSupport, mapModels} from './catalog.js';
+import {watchModels} from './sync.js';
 import {PACKAGE, SERVICE, DEFAULT_IP, DEFAULT_PORT, PRIVATE_IP, monitorOrigin, descriptor} from './contract.js';
 
 export const inject = ['credentials', 'typert'];
 export const Config = Schema.object({
+  autoSync: Schema.boolean().default(false).volatile(),
   // Blank is the unconfigured state, never a valid request target.
   ipAddress: Schema.string().pattern(new RegExp(`^$|${PRIVATE_IP.source}`)).default(DEFAULT_IP).volatile(),
   port: Schema.number().min(1).max(65535).step(1).default(DEFAULT_PORT).volatile(),
@@ -20,6 +23,14 @@ async function getHistory(origin, key, since, model, signal) {
   const url = new URL('/history', origin);
   if (model !== null) url.searchParams.set('model', model);
   url.searchParams.set('since', String(since));
+  const result = await getJSON(url, key, signal);
+  if (result.error) return result;
+  const {data} = result;
+  if (!record(data?.live) || (model === null && !Array.isArray(data.live.models))) return failure('invalid');
+  return result;
+}
+
+async function getJSON(url, key, signal) {
   let response;
   try {
     signal.throwIfAborted();
@@ -27,7 +38,7 @@ async function getHistory(origin, key, since, model, signal) {
       method: 'GET', signal, redirect: 'error', cache: 'no-store', credentials: 'omit',
       headers: {Accept: 'application/json', Authorization: 'Bearer ' + key},
     });
-    if (!response.ok || Number(response.headers.get('content-length')) > MAX_BODY) {
+    if (response.status !== 200 || Number(response.headers.get('content-length')) > MAX_BODY) {
       await response.body?.cancel().catch(() => {});
       if (response.status === 401 || response.status === 403) return failure('unauthorized');
       return failure(response.ok ? 'invalid' : 'unavailable');
@@ -40,8 +51,6 @@ async function getHistory(origin, key, since, model, signal) {
       chunks.push(chunk);
     }
     const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    // A partial response must not switch the entire UI to empty and back.
-    if (!record(data?.live) || (model === null && !Array.isArray(data.live.models))) return failure('invalid');
     return {data};
   } catch {
     return failure(signal.aborted ? 'timeout' : response ? 'invalid' : 'offline');
@@ -109,12 +118,43 @@ function modelInfo(data, text, since, now) {
   };
 }
 
-async function readHistory(origin, credentials, query, signal) {
-  let key;
+async function resolveKey(credentials) {
   try {
-    key = (await credentials.resolve('RADIANCE_API_KEY'))?.value?.trim();
-  } catch { return failure('credential'); }
-  if (!key || !/^[\x21-\x7e]+$/.test(key)) return failure('credential');
+    const key = (await credentials.resolve('RADIANCE_API_KEY'))?.value?.trim();
+    return key && /^[\x21-\x7e]+$/.test(key) ? key : null;
+  } catch { return null; }
+}
+
+async function loadCatalog(credentials, origin, lifetime, previous) {
+  const key = await resolveKey(credentials);
+  if (!key) throw new Error('credential unavailable');
+  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(7000)]);
+  const listing = await getJSON(new URL('/v1/models', origin), key, signal);
+  if (listing.error) throw new Error('catalog unavailable');
+  // A cold card may omit limits or supported efforts. Never probe /props:
+  // that would load a model just to fill a dropdown.
+  const cards = list(listing.data?.data);
+  const incomplete = row => chatSupport(row) === undefined || row?.state === 'cold' ||
+    !row?.max_model_len || (row.capabilities?.reasoning && !Array.isArray(row.capabilities.reasoning_efforts));
+  let fleet;
+  if (cards.some(incomplete)) {
+    const result = await getJSON(new URL('/admin/fleet', origin), key, signal);
+    fleet = result.data;
+    // If Fleet is the only source of chat eligibility, a failed/partial
+    // response must not turn a vector or audio model into a chat route.
+    const known = new Set(list(fleet?.models).filter(row => chatSupport(row) !== undefined).map(row => row?.id));
+    if (cards.some(row => chatSupport(row) === undefined && !known.has(row?.id))) {
+      throw new Error('missing Fleet classification');
+    }
+  }
+  const models = mapModels(listing.data, fleet, previous);
+  if (JSON.stringify(models).includes(key)) throw new Error('unsafe catalog');
+  return models;
+}
+
+async function readHistory(origin, credentials, query, signal) {
+  const key = await resolveKey(credentials);
+  if (!key) return failure('credential');
   const text = (s, max = 256) => typeof s === 'string' && s.length > 0 && s.length <= max &&
     !/[\x00-\x1f\x7f]/.test(s) && !s.includes(key) ? s : null;
   const now = Date.now() / 1000;
@@ -137,6 +177,8 @@ async function readHistory(origin, credentials, query, signal) {
 }
 
 export function apply(ctx, config = Config({})) {
+  watchModels(ctx, () => config.autoSync?.get() === true ? monitorOrigin(config.ipAddress.get(), config.port.get()) : null,
+    (origin, signal, previous) => loadCatalog(ctx.credentials, origin, signal, previous));
   let lifetime = new AbortController();
   ctx.on('loader/volatile-update', () => {
     lifetime.abort();

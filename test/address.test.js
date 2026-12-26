@@ -19,6 +19,7 @@ test('shared address restrictions: canonical RFC 1918, decimal port and no URL s
   const defaults = Config({});
   assert.equal(defaults.ipAddress.get(), '');
   assert.equal(defaults.port.get(), 18089);
+  assert.equal(defaults.autoSync.get(), false);
   assert.equal(Config({ipAddress: ''}).ipAddress.get(), '');
   assert.equal(monitorOrigin(defaults.ipAddress.get(), defaults.port.get()), null);
   assert.equal(parseAddress('', '18089').error, 'invalidIp');
@@ -61,6 +62,48 @@ test('saving requires write access, revision match and confirmed effective value
   assert.equal(await saveAddress(form, 4, draft), 'notSaved');
 });
 
+test('auto sync and address share one revision, including when only the switch changes', async () => {
+  const address = parseAddress('192.168.1.20', '8081');
+  const source = {revision: 4, writable: true, status: 'ready', value: address};
+  const writes = [];
+  const form = {getSnapshot: () => source, async mutate(ops, revision) {
+    writes.push({ops, revision});
+    source.value = Object.fromEntries(ops.map(op => [op.path[0], op.value]));
+    source.revision++;
+    return true;
+  }};
+  for (const autoSync of [true, false]) {
+    const revision = source.revision;
+    assert.equal(await saveAddress(form, revision, {...address, autoSync}), 'saved');
+    assert.deepEqual(writes.splice(0), [{revision, ops: [
+      {op: 'set', path: ['ipAddress'], value: address.ipAddress},
+      {op: 'set', path: ['port'], value: address.port},
+      {op: 'set', path: ['autoSync'], value: autoSync},
+    ]}]);
+  }
+});
+
+test('saving verifies the effective switch value and detects a competing revision', async () => {
+  const address = parseAddress('192.168.1.20', '8081');
+  const source = {revision: 4, writable: true, status: 'ready', value: address};
+  const draft = {...address, autoSync: true};
+  const form = {getSnapshot: () => source, mutate: async () => true};
+  assert.equal(await saveAddress(form, 4, draft), 'notSaved');
+  form.mutate = async () => { source.revision++; source.value = {...address, autoSync: false}; return true; };
+  assert.equal(await saveAddress(form, 4, draft), 'addressConflict');
+});
+
+test('saving cannot opt in without an address or with a non-boolean flag', async () => {
+  let writes = 0;
+  const form = {getSnapshot: () => ({revision: 4, writable: true, status: 'ready'}),
+    mutate: async () => { writes++; return true; }};
+  for (const ipAddress of ['', '   ', undefined]) {
+    assert.equal(await saveAddress(form, 4, {ipAddress, port: 8081, autoSync: true}), 'notSaved');
+  }
+  assert.equal(await saveAddress(form, 4, {ipAddress: '10.0.0.1', port: 8081, autoSync: 'false'}), 'notSaved');
+  assert.equal(writes, 0);
+});
+
 test('native Config Editor round-trip in an isolated profile, no remount or live network', async t => {
   const anchor = fileURLToPath(new URL('../package.json', import.meta.url));
   const root = realpathSync(tmpdir());
@@ -75,7 +118,9 @@ test('native Config Editor round-trip in an isolated profile, no remount or live
     const scope = join(dir, 'node_modules', '@deepseek-ai');
     mkdirSync(scope);
     symlinkSync(join(dirname(anchor), 'node_modules', '@deepseek-ai', 'schemastery'), join(scope, 'schemastery'), 'junction');
-    for (const f of ['package.json','cordis.patch.yml','dist/host.js','dist/contract.js']) copyFileSync(f, join(dest, f));
+    for (const f of ['package.json', 'cordis.patch.yml', 'dist/host.js', 'dist/contract.js', 'dist/catalog.js', 'dist/sync.js']) {
+      copyFileSync(f, join(dest, f));
+    }
     writeFileSync(join(dir, 'package.json'), JSON.stringify({private: true, dsh: {profile: {bundles: [PACKAGE]}}}));
     const profile = {dir, home, cwd: dir, name: 'test', installAnchor: anchor, overlayPaths: [], startedBundles: [PACKAGE],
       patchPath: join(dir, 'cordis.patch.yml')};
@@ -98,10 +143,10 @@ test('native Config Editor round-trip in an isolated profile, no remount or live
     assert.ok(entry?.fiber, JSON.stringify({patches: patches(), internal: !!ctx.loader.internal,
       states: [...ctx.loader.entries()].map(e => [e.id, e.fiber?.state, e.fiber?.error?.message, e.error?.message])}));
     const initialUid = entry.fiber.uid;
-    assert.deepEqual(read().value, {ipAddress: '', port: 18089});
+    assert.deepEqual(read().value, {ipAddress: '', port: 18089, autoSync: false});
     const form = {getSnapshot: () => ({...read(), status: 'ready', writable: true}),
       async mutate(ops, revision) {await settings.mutate(ns, ops, revision);return true;}};
-    const next = parseAddress('192.168.8.23', '8345');
+    const next = {...parseAddress('192.168.8.23', '8345'), autoSync: false};
     assert.equal(await saveAddress(form, read().revision, next), 'saved');
     assert.deepEqual(read().value, next);
     assert.deepEqual(composeEntries([patches()]).find(row => row.id === ns).config, next);
@@ -115,6 +160,13 @@ test('native Config Editor round-trip in an isolated profile, no remount or live
     assert.equal(result.origin, 'http://192.168.8.23:8345');
     assert.equal(calls.length, 1);
     assert.match(calls[0], /^http:\/\/192\.168\.8\.23:8345\/history\?since=/);
+    for (const autoSync of [true, false]) {
+      const edited = {...next, autoSync};
+      assert.equal(await saveAddress(form, read().revision, edited), 'saved');
+      assert.deepEqual(read().value, edited);
+      assert.deepEqual(composeEntries([patches()]).find(row => row.id === ns).config, edited);
+      assert.equal(entry.fiber.uid, initialUid);
+    }
   } finally {
     try { await ctx.loader?.store.include?.fiber?.dispose(); } finally {
       assert.equal(realpathSync(home), home);

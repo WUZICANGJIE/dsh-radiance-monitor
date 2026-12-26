@@ -1,8 +1,8 @@
 {
   "name": "@wuzicangjie/dsh-radiance-monitor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "description": "A native, read-only Radiance monitor in the DSH sidebar.",
+  "description": "Native Radiance monitoring and optional model sync for DeepSeek Harness.",
   "exports": {
     ".": "./dist/host.js",
     "./client": "./dist/client.js",

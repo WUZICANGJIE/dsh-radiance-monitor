@@ -29,19 +29,23 @@ export function registerPanel(ctx, panel, t, Icon, components, config) {
   });
 }
 
-// Use the native settings write path, not the read-only monitoring RPC. Both
-// fields share one revision so the server never sees half of an address edit.
-export async function saveAddress(form, revision, {ipAddress, port}) {
+// Save the target and sync consent in one revision via native settings,
+// never via the read-only monitoring RPC.
+export async function saveAddress(form, revision, {ipAddress, port, autoSync = false}) {
   const before = form.getSnapshot();
   if (!before.writable || before.status !== 'ready' || revision == null) return 'notSaved';
   if (before.revision !== revision) return 'addressConflict';
+  if (typeof autoSync !== 'boolean') return 'notSaved';
+  if (autoSync && (typeof ipAddress !== 'string' || !ipAddress.trim() || !Number.isInteger(port))) return 'notSaved';
   try {
     const ok = await form.mutate([
       {op: 'set', path: ['ipAddress'], value: ipAddress},
       {op: 'set', path: ['port'], value: port},
+      {op: 'set', path: ['autoSync'], value: autoSync},
     ], revision);
     const after = form.getSnapshot();
-    if (ok && after.status === 'ready' && after.value?.ipAddress === ipAddress && after.value?.port === port) return 'saved';
+    if (ok && after.status === 'ready' && after.value?.ipAddress === ipAddress &&
+        after.value?.port === port && after.value?.autoSync === autoSync) return 'saved';
     return after.revision !== revision ? 'addressConflict' : 'notSaved';
   } catch { return 'notSaved'; }
 }

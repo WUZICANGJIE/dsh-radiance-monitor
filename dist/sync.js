@@ -1,0 +1,104 @@
+import {AsyncResource} from 'node:async_hooks';
+import {isDeepStrictEqual} from 'node:util';
+
+const path = ['providers', 'radiance'];
+const ns = 'llm-pi-ai';
+// A timer created directly inside a volatile update inherits the loader's HMR
+// transaction, which cannot host another settings mutation. Capture outside it.
+const scope = new AsyncResource('RadianceModelSync');
+
+function document(settings) {
+  return settings.describe({redactSecrets: true}).find(row => row.ns === ns);
+}
+
+function ownsRoute(llm) {
+  const row = llm.listConfigurableProviders().find(r => r.provider === 'radiance');
+  const active = llm.listProviders().some(r => r.id === 'radiance');
+  if (row ? row.settingsNs !== ns || !isDeepStrictEqual(row.settingsPath, path) : active) {
+    throw new Error('conflicting provider');
+  }
+  return active;
+}
+
+export async function syncOnce(settings, origin, signal, load, llm, editor) {
+  const doc = document(settings);
+  if (!doc || doc.revision == null) throw new Error('provider unavailable');
+  const route = doc.value.providers?.radiance;
+  const baseURL = origin + '/v1';
+  const matches = route?.baseURL?.replace(/\/+$/, '') === baseURL && route.apiKeyEnv === 'RADIANCE_API_KEY';
+  const previous = matches ? doc.user?.providers?.radiance?.models ?? route.models ?? [] : [];
+  const models = await load(previous);
+  signal.throwIfAborted();
+  if (doc.base?.providers?.radiance) throw new Error('inherited provider');
+  if (llm) ownsRoute(llm);
+  if (models.length ? matches && isDeepStrictEqual(previous, models) : !route) return false;
+  const entry = editor.entries().find(row => row.options.id === ns);
+  if (!entry) throw new Error('provider unavailable');
+  // A concurrent Save can be ahead of us in the HMR queue. Only the editor
+  // callback runs after reconciliation, under the same lock as that Save.
+  await editor.edit(entry, (raw, inherited) => {
+    signal.throwIfAborted();
+    if (settings.writable === false || document(settings)?.revision !== doc.revision ||
+        inherited.providers?.radiance) throw new Error('configuration changed');
+    if (llm) ownsRoute(llm);
+    const providers = {...raw.providers};
+    if (!models.length) delete providers.radiance;
+    else if (matches) providers.radiance = {...providers.radiance, models};
+    else providers.radiance = {
+      apiKeyEnv: 'RADIANCE_API_KEY', api: 'openai-completions', baseURL, displayName: 'Radiance',
+      compat: {supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: true,
+        maxTokensField: 'max_tokens', thinkingFormat: 'openai'},
+      models,
+    };
+    return {...raw, providers};
+  });
+  if (llm && !signal.aborted) {
+    const current = document(settings)?.value.providers?.radiance;
+    const active = ownsRoute(llm);
+    const actual = active ? await llm.listModels('radiance') : [];
+    const ids = rows => rows.map(row => row.id).sort();
+    if (Boolean(current) !== Boolean(models.length) || active !== Boolean(models.length) ||
+        !isDeepStrictEqual(ids(actual), ids(models))) throw new Error('route refresh failed');
+  }
+  return true;
+}
+
+// A generation owns one read and schedules its successor only after it settles.
+// Defer activation so volatile updates finish committing before reading settings.
+export function watchModels(ctx, getOrigin, load) {
+  let lifetime, timer;
+  function stop() {
+    clearTimeout(timer);
+    lifetime?.abort();
+  }
+  function restart() {
+    stop();
+    const origin = getOrigin();
+    if (!origin) return;
+    lifetime = new AbortController();
+    const {signal} = lifetime;
+    let warned = false;
+    async function tick() {
+      if (signal.aborted) return;
+      try {
+        const settings = ctx.get('settings');
+        if (!settings || settings.writable === false) throw new Error('settings unavailable');
+        const changed = await syncOnce(settings, origin, signal, previous => load(origin, signal, previous),
+          ctx.get('llm'), ctx.get('configEditor'));
+        if (changed && !signal.aborted) ctx.emit('llm/models-updated', 'radiance');
+        warned = false;
+      } catch {
+        if (!signal.aborted && !warned) {
+          warned = true;
+          ctx.logger.warn('Radiance model sync failed; retrying in 30 seconds.');
+        }
+      } finally {
+        if (!signal.aborted) timer = setTimeout(tick, 30000).unref();
+      }
+    }
+    timer = scope.runInAsyncScope(() => setTimeout(tick, 0).unref());
+  }
+  ctx.on('loader/volatile-update', restart);
+  ctx.effect(() => stop);
+  restart();
+}

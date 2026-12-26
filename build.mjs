@@ -26,6 +26,8 @@ if (!check) await mkdir(new URL('dist/', import.meta.url), {recursive: true});
 for (const [file, content] of [
   [manifest.exports['.'], await read('src/host.js')],
   ['./dist/contract.js', await read('src/contract.js')],
+  ['./dist/catalog.js', await read('src/catalog.js')],
+  ['./dist/sync.js', await read('src/sync.js')],
   [manifest.exports['./client'], client],
 ]) {
   if (check) {

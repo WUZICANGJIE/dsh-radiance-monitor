@@ -27,14 +27,18 @@ function createPlugin(React, css, english) {
     const [feedback, setFeedback] = useState(null);
     const submitting = React.useRef(false);
     const alertId = useId();
+    const syncHintId = useId();
     if (view !== 'page' || !allowed) return null;
     if (source.status === 'unavailable') return h('div', {lang: 'en', role: 'status'}, t('settingsUnavailable'));
     const ready = source.status === 'ready' && source.value != null;
     const busy = feedback === 'saving';
     const locked = !ready || !source.writable || busy;
-    const current = {ipAddress: source.value?.ipAddress ?? '', port: String(source.value?.port ?? ''), revision: source.revision};
+    const current = {ipAddress: source.value?.ipAddress ?? '', port: String(source.value?.port ?? ''),
+      autoSync: source.value?.autoSync === true && monitorOrigin(source.value.ipAddress, source.value.port) !== null,
+      revision: source.revision};
     const values = draft ?? current;
-    const changed = values.ipAddress !== current.ipAddress || values.port !== current.port;
+    const address = parseAddress(values.ipAddress, values.port);
+    const changed = values.ipAddress !== current.ipAddress || values.port !== current.port || values.autoSync !== current.autoSync;
     const error = ready && !source.writable ? 'readOnly' : feedback && !busy && feedback !== 'saved' ? feedback : null;
     function field(name, problem) {
       return h('label', null, t(name), h('input', {
@@ -47,12 +51,11 @@ function createPlugin(React, css, english) {
     async function submit(event) {
       event.preventDefault();
       if (locked || !changed || submitting.current) return;
-      const address = parseAddress(values.ipAddress, values.port);
       if (address.error) { setFeedback(address.error); return; }
       submitting.current = true;
       setFeedback('saving');
       try {
-        const result = await save(values.revision, address);
+        const result = await save(values.revision, {...address, autoSync: values.autoSync});
         if (result === 'saved' || result === 'addressConflict') setDraft(null);
         setFeedback(result);
       } finally { submitting.current = false; }
@@ -62,6 +65,13 @@ function createPlugin(React, css, english) {
       wrap('rd24-fields', field('ipAddress', 'invalidIp'), field('port', 'invalidPort'),
         h('button', {type: 'submit', disabled: locked || !changed, 'aria-live': 'polite'},
           t(busy ? 'saving' : feedback === 'saved' ? 'saved' : 'save')),
+        wrap('rd24-sync',
+          h('label', null, t('autoSync'), h('input', {
+            type: 'checkbox', role: 'switch', checked: values.autoSync && !address.error, disabled: locked || !!address.error,
+            'aria-describedby': syncHintId,
+            onChange: e => { setDraft({...values, autoSync: e.target.checked}); setFeedback(null); },
+          })),
+          h('div', {id: syncHintId}, t('autoSyncHint'))),
         error && h('span', {role: 'alert', id: alertId}, t(error))));
   }
 

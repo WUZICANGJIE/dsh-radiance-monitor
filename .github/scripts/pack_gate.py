@@ -33,6 +33,8 @@ EXPECTED = {
         "cordis.patch.yml",
         "dist/client.js",
         "dist/contract.js",
+        "dist/catalog.js",
+        "dist/sync.js",
         "dist/host.js",
         "icon.svg",
         "locale/en.json",
