@@ -212,11 +212,10 @@ function createPlugin(React, css, english) {
       function table(label, rows, current) {
         const missing = current ? view.model?.requests == null : view.model?.recent == null;
         return h('div', {className: 'rd-requests'}, h('h4', null, t(label)),
-          h('div', {className: 'rd-table-window', tabIndex: rows.length > (current ? 2 : 3) ? 0 : undefined,
-            role: 'region', 'aria-label': t(label)},
+          h('div', {className: 'rd-table-window', role: 'region', 'aria-label': t(label)},
             h('table', null,
               h('thead', null, h('tr', null, ...['request', current ? 'state' : 'finishedAt', 'speed'].map(k => h('th', {key: k}, t(k))))),
-              h('tbody', null, !rows.length ? h('tr', null, h('td', {colSpan: 3, className: 'rd-muted'},
+              h('tbody', {tabIndex: rows.length > (current ? 2 : 3) ? 0 : undefined}, !rows.length ? h('tr', null, h('td', {colSpan: 3, className: 'rd-muted'},
                 missing ? na : t(current ? 'noRequests' : 'noRecent'))) : rows.map((r, i) => h('tr', {key: `${r.id ?? i}:${r.at ?? ''}`},
                 h('td', {title: r.id ?? undefined}, r.id === null ? na : '#' + r.id),
                 h('td', null, current ? r.state ?? na : clock(r.at)), h('td', null, h('b', null, metric(r.tps)))))))));

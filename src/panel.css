@@ -162,12 +162,18 @@
 .dsh-radiance-monitor :is(th,td):last-child {padding-right: 0}
 .dsh-radiance-monitor tr:last-child td {border: 0; padding-bottom: 0}
 .dsh-radiance-monitor th {color: var(--rd-muted); font-weight: 400; font-size: 11px}
-.dsh-radiance-monitor .rd-table-window {height: 84px; overflow: auto; scrollbar-gutter: stable}
-.dsh-radiance-monitor .rd-requests + .rd-requests .rd-table-window {height: 112px}
-.dsh-radiance-monitor .rd-table-window table {border-collapse: separate}
+/* Only the body scrolls. Reserve matching gutters for classic scrollbars
+   and keep the speed column clear of overlay thumbs. */
+.dsh-radiance-monitor .rd-table-window {margin-inline-end: -8px}
+.dsh-radiance-monitor .rd-table-window table {display: block; border-collapse: separate}
+.dsh-radiance-monitor .rd-table-window :is(thead,tbody) {
+  display: block; overflow: hidden; scrollbar-gutter: stable; padding-inline-end: 16px;
+}
+.dsh-radiance-monitor .rd-table-window tbody {height: 56px; overflow-y: auto}
+.dsh-radiance-monitor .rd-requests + .rd-requests .rd-table-window tbody {height: 84px}
+.dsh-radiance-monitor .rd-table-window tr {display: table; table-layout: fixed; width: 100%}
 .dsh-radiance-monitor .rd-table-window :is(th,td) {height: 28px; line-height: 18px; padding-block: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
-.dsh-radiance-monitor .rd-table-window th {position: sticky; top: 0; background: var(--dsw-alias-bg-base)}
-.dsh-radiance-monitor .rd-table-window th:first-child {width: 38%}
+.dsh-radiance-monitor .rd-table-window :is(th,td):first-child:not(:only-child) {width: 38%}
 .dsh-radiance-monitor .rd-section-spec th:first-child {width: 20%}
 .dsh-radiance-monitor .rd-section-spec th:nth-child(2) {width: 45%}
 .dsh-radiance-monitor .rd-models {overflow: auto}
