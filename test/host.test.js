@@ -4,7 +4,7 @@ import {Context} from '@deepseek-ai/cordis';
 import {TypertRegistry} from '@deepseek-ai/dsh-typert-registry';
 import {TypertGatewayService} from '@deepseek-ai/dsh-api-gateway';
 import * as clientGateway from '@deepseek-ai/dsh-api-gateway/client';
-import {SERVICE, PACKAGE, descriptor} from '../dist/contract.js';
+import {SERVICE, PACKAGE, descriptor, keyDescriptors} from '../dist/contract.js';
 import {mountMonitor} from '../src/lifecycle.js';
 import {apply, Config} from '../dist/host.js';
 
@@ -51,7 +51,7 @@ test('monitor reads through real plugin contexts and releases its namespace on u
   client.provide('layout', {active: true});
   let panelCtx;
   const plugin = client.plugin({inject: ['remote', 'typert', 'layout'], apply(ctx) {
-    return mountMonitor(ctx, PACKAGE, descriptor, child => {panelCtx = child;});
+    return mountMonitor(ctx, PACKAGE, [descriptor, ...keyDescriptors], child => {panelCtx = child;});
   }});
   await plugin;
   try {

@@ -2,14 +2,20 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {PACKAGE, RANGES, descriptor, monitorOrigin, parseAddress} from '../src/contract.js';
+import {PACKAGE, RANGES, SERVICE, descriptor, keyDescriptors, monitorOrigin, parseAddress} from '../src/contract.js';
 import english from '../src/english.json' with {type: 'json'};
 import * as graphs from '../src/plot.js';
-import {requestRows} from '../src/history.js';
+import {panelResult, requestRows, watchHistory} from '../src/history.js';
 
 // DSH supplies React at runtime. Exercise the actual settings component and its
 // handlers without a browser, an installed plugin or a live settings service.
 const Switch = Symbol('DSH Switch');
+const ui = {
+  Switch, Input: Symbol('Input'), Button: Symbol('Button'), Pill: Symbol('Pill'),
+  Tooltip: Symbol('Tooltip'), StateDot: Symbol('StateDot'), Tag: Symbol('Tag'),
+  IconChevronLeftOutlineRegular: Symbol('back'), IconChevronDownOutlineRegular: Symbol('down'),
+  IconRightUpOutlineRegular: Symbol('open'), IconWarningOutlineRegular: Symbol('warning'),
+};
 // Use the dictionaries the built module actually registers. Like DSH, keep
 // the bound translator stable when the slot re-renders in another language.
 async function locale() {
@@ -38,7 +44,7 @@ async function locale() {
   };
 }
 
-function settings(source, save, t = key => english[key]) {
+function settings(source, save, t = key => english[key], access = () => true) {
   const state = [];
   let cursor, Settings;
   const React = {
@@ -53,33 +59,59 @@ function settings(source, save, t = key => english[key]) {
   };
   const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
   const createPlugin = runInNewContext(client + '\ncreatePlugin', {
-    PACKAGE, descriptor, monitorOrigin, parseAddress, mountMonitor() {},
+    PACKAGE, SERVICE, descriptor, keyDescriptors, monitorOrigin, parseAddress, registerPanel() {},
+    mountMonitor(ctx, pkg, desc, mount) { mount({remote: {}, locale: {bind() {}}}); },
     registerSettings(ctx, pkg, panel, component) { Settings = component; },
   });
-  createPlugin(React, '', {en: english}, Switch).apply({effect() {}});
+  createPlugin(React, '', {en: english}, ui).apply({effect() {}});
   return () => {
     cursor = 0;
     const form = Settings({view: 'page', useRadianceConfig: select => select(source),
-      useRemoteAccess: () => true, save, t});
+      useRemoteAccess: access, save, t});
     const nodes = contents(form);
     if (form.role === 'status') return {nodes, form};
-    const inputs = nodes.filter(n => n?.tag === 'input');
+    const inputs = nodes.filter(n => n?.tag === ui.Input);
     const toggles = nodes.filter(n => n?.tag === Switch);
+    assert.deepEqual(inputs.map(n => n.type), ['text', 'text'], 'use host Inputs for IP and port');
     assert.equal(toggles.length, 1, 'use the host Switch');
-    assert.deepEqual(inputs.map(n => n.type), ['text', 'text']);
     return {nodes, form, ip: inputs[0], port: inputs[1], toggle: toggles[0], button: nodes.find(n => n?.type === 'submit'),
-      submit: () => form.onSubmit({preventDefault() {}})};
+      submit: () => nodes.find(n => n?.className === 'rd24-fields').onSubmit({preventDefault() {}})};
   };
 }
+
+test('only authorized settings pages expose a separate write-only key form for a saved address', () => {
+  const source = {status: 'ready', writable: true, revision: 7, value: {ipAddress: '10.1.2.3', port: 8080}};
+  const render = settings(source, () => assert.fail('no address write'));
+  const keyForm = () => render().nodes.find(n => n?.tag?.name === 'KeyForm');
+  assert.equal(keyForm()?.origin, 'http://10.1.2.3:8080');
+  assert.equal(keyForm().revision, 7);
+  render().ip.onChange({target: {value: '10.1.2.4'}});
+  assert.equal(keyForm().origin, null);
+  source.writable = false;
+  assert.equal(keyForm(), undefined);
+  source.writable = true;
+  for (const denied of ['credentials/describe', 'credentials/set', 'radianceMonitor/keyStatus', 'radianceMonitor/saveKey']) {
+    for (const decision of [false, undefined, 'unknown']) {
+      const blocked = settings(source, () => {}, undefined, action => action !== denied || decision);
+      assert.ok(!blocked().nodes.some(n => n?.tag?.name === 'KeyForm'));
+    }
+  }
+});
 
 test('settings follow DSH while preserving a draft, validation, and pending Save feedback', async () => {
   const lang = await locale();
   const source = {status: 'ready', writable: true, revision: 2, value: {ipAddress: '', port: 8080}};
   const render = settings(source, async () => 'saved', lang.t);
   assert.equal(render().toggle.label, 'Auto Sync Models');
+  assert.equal(render().button.tag, ui.Button);
+  assert.equal(render().ip.inputMode, 'decimal');
+  assert.equal(render().port.inputMode, 'numeric');
   render().ip.onChange({target: {value: '127.0.0.1'}});
   await render().submit();
   assert.ok(render().nodes.includes(english.invalidIp));
+  assert.equal(render().ip['aria-invalid'], true);
+  assert.equal(render().ip['aria-describedby'], render().nodes.find(n => n?.role === 'alert').id);
+  assert.equal(render().port['aria-invalid'], false);
   lang.select('zh');
   const {form, ip, nodes, toggle} = render();
   assert.equal(toggle.label, '自动同步模型');
@@ -164,20 +196,32 @@ function renderMonitor(view, components) {
   return monitor({view}, key => english[key], components)();
 }
 
-function monitor(display, translate, components) {
+function monitor(display, translate, components, history) {
   const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
   let Monitor;
   const createPlugin = runInNewContext(client + '\ncreatePlugin', {
-    ...graphs, PACKAGE, descriptor, monitorOrigin, RANGES, requestRows, registerSettings() {},
-    mountMonitor(ctx, pkg, desc, mount) { mount({locale: {bind: () => translate}}); },
-    registerPanel(ctx, panel, t, icon, components) { Monitor = components(ctx, t); },
+    SERVICE, panelResult, watchHistory, document: Object.assign(new EventTarget(), {visibilityState: 'visible'}),
+    window: Object.assign(new EventTarget(), {setInterval() {}, clearInterval() {}}),
+    ...graphs, PACKAGE, SERVICE, descriptor, keyDescriptors, monitorOrigin, RANGES, requestRows, registerSettings() {},
+    mountMonitor(ctx, pkg, desc, mount) { mount({remote: {}, locale: {bind: () => translate}}); },
+    registerPanel(ctx, panel, t, icon, components) {
+      Monitor = components({...ctx, remote: {[SERVICE]: {history}}}, t, new AbortController().signal);
+    },
     panelDisplay: () => ({displayedRange: 300, ...display}),
   });
   // Preserve chart memo entries when only the locale (not the data) changes.
-  const memo = [];
+  const memo = [], state = [];
   let cursor;
   const React = {
-    useState: value => [value, () => {}], useEffect() {}, useId: () => `id-${cursor++}`,
+    useState(value) {
+      const i = cursor++;
+      if (!(i in state)) state[i] = value;
+      return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next; }];
+    },
+    useEffect(run, deps) {
+      if (history) React.useMemo(run, deps);
+    },
+    useId: () => `id-${cursor++}`,
     useMemo(make, deps) {
       const i = cursor++;
       if (!memo[i] || deps.some((dep, j) => !Object.is(dep, memo[i].deps[j]))) memo[i] = {deps, value: make()};
@@ -188,7 +232,7 @@ function monitor(display, translate, components) {
       return {tag, ...props, children};
     },
   };
-  createPlugin(React, '', {en: english}, Switch).apply({effect() {}});
+  createPlugin(React, '', {en: english}, ui).apply({effect() {}});
   return (ip = '192.168.1.1') => {
     cursor = 0;
     return Monitor({usePanelInfo: () => true, useMonitorIp: () => ip, useMonitorPort: () => 8080});
@@ -204,6 +248,59 @@ function contents(tree) {
   visit(tree);
   return nodes;
 }
+
+test('confirming the automatic model does not start another history request', () => {
+  const models = ['a', 'b'].map(id => ({id, state: 'resident'}));
+  const view = {id: 'a', now: 60, start: 0, end: 60, service: {host: {}, models}, model: {rows: [], draft: []}};
+  const requests = [];
+  const render = monitor({view}, key => english[key], undefined, query => {
+    requests.push(query.model);
+    return {ok: false};
+  });
+  const choose = value => contents(render()).find(n => n?.tag === 'select').onChange({target: {value}});
+  choose('a');
+  render();
+  assert.deepEqual(requests, [null], 'preserve the automatic selection and polling cursors');
+  choose('b');
+  render();
+  assert.deepEqual(requests, [null, 'b']);
+});
+
+test('only a multi-model select shows the DSH dropdown chevron', () => {
+  const models = [{id: 'a', state: 'resident'}];
+  const view = {id: 'a', now: 60, start: 0, end: 60, service: {host: {}, models}, model: {rows: [], draft: []}};
+  const render = monitor({view}, key => english[key]);
+  const modelRow = () => contents(contents(render()).find(n => n?.className === 'rd-model'));
+  const chevrons = () => modelRow().filter(n => n?.tag === ui.IconChevronDownOutlineRegular);
+  assert.equal(chevrons().length, 0);
+  models.push({id: 'b', state: 'resident'});
+  assert.equal(modelRow().filter(n => n?.tag === 'select').length, 1);
+  assert.deepEqual(chevrons().map(n => n.size), [16]);
+});
+
+test('the model select tracks resident choices and selection without relabelling stale readings', () => {
+  const models = [{id: 'a', state: 'resident', pinned: true}, {id: 'b', state: 'resident'}, {id: 'c', state: 'cold'}];
+  const view = {id: 'a', now: 60, start: 0, end: 60, service: {host: {}, models}, model: {rows: [], draft: []}};
+  const display = {view};
+  const render = monitor(display, key => english[key]);
+  const select = () => contents(render()).find(n => n?.tag === 'select');
+  const options = () => select().children.map(n => [n.tag, n.value, ...n.children]);
+  assert.equal(select()?.value, 'a');
+  assert.equal(select()['aria-label'], english.model);
+  assert.deepEqual(options(), [['option', 'a', 'a'], ['option', 'b', 'b']]);
+  models[1] = {id: 'd', state: 'resident'};
+  assert.deepEqual(options(), [['option', 'a', 'a'], ['option', 'd', 'd']]);
+  assert.equal(select().value, 'a');
+  models.push({id: 'b', state: 'resident'});
+  assert.deepEqual(select().children.map(n => n.value), ['a', 'd', 'b']);
+  select().onChange({target: {value: 'b'}});
+  display.switching = display.loading = display.showLoading = true;
+  assert.equal(select().value, 'b');
+  const nodes = contents(render());
+  assert.ok(nodes.some(n => n?.tag === ui.Tooltip && n.label === 'b' && n.children[0].tag === 'select'));
+  assert.ok(nodes.some(n => n?.className?.includes('rd-pending-model')));
+  assert.ok(!nodes.some(n => n?.tag === ui.Tag && n.children.includes(english.pinned)));
+});
 
 test('a locale change refreshes the same dashboard, including memoized charts and accessible labels', async () => {
   const lang = await locale();
@@ -221,9 +318,15 @@ test('a locale change refreshes the same dashboard, including memoized charts an
   for (const s of ['解码', '预填充', '平均', '峰值', '现在', '−2分30秒', '1天 2时 3分', '5 分钟', '1 小时', '暂无数据',
     'GPU 与内存', '请求与缓存', '模型状态', '投机解码', '位置', '接受 / 到达', '完成时间', '状态', '暂无请求',
     '此时间段内没有采样数据', 'demo/model', 'GPU-A', 'tok/s', '°C', 'W']) assert.ok(nodes.includes(s), s);
-  assert.ok(nodes.some(n => n?.title?.startsWith('上次更新 ')));
-  assert.ok(nodes.some(n => n?.title === '返回对话' && n['aria-label'] === n.title));
-  assert.ok(nodes.some(n => n?.title === '打开仪表盘' && n['aria-label'] === n.title));
+  const tips = nodes.filter(n => n?.tag === ui.Tooltip);
+  assert.ok(tips.some(n => n.label.startsWith('上次更新 ')));
+  for (const [label, tag] of [['返回对话', ui.Button], ['打开仪表盘', 'a']]) {
+    const control = tips.find(n => n.label === label).children[0];
+    assert.equal(control.tag, tag);
+    assert.equal(control['aria-label'], label);
+  }
+  assert.ok(nodes.some(n => n?.tag === ui.StateDot && n.state === 'done'));
+  for (const key of ['resident', 'pinned']) assert.ok(nodes.some(n => n?.tag === ui.Tag && n.children.includes(lang.t(key))));
   assert.ok(nodes.some(n => n?.['aria-label'] === '时间范围'));
   assert.ok(nodes.some(n => n?.['aria-label'] === '模型'));
   assert.ok(nodes.some(n => n?.role === 'img' && /解码.*25 tok\/s.*方向键/.test(n['aria-label'])));
@@ -254,12 +357,36 @@ test('translate runtime states, not model names, request IDs or unknown server c
   for (const s of [...states.slice(0, -1), 'queued', 'running', 'prefill', 'decode', 'N/A']) assert.ok(original.includes(s), s);
 });
 
+test('range pills keep the displayed series active while another range loads or fails', () => {
+  const display = {view: {now: 123, service: {models: [], host: {}}}};
+  const render = monitor(display, key => english[key]);
+  const pills = () => contents(render()).filter(n => n?.tag === ui.Pill);
+  assert.deepEqual(pills().map(n => n.key), RANGES);
+  pills()[2].onClick();
+  display.loading = display.showLoading = true;
+  const pending = pills();
+  assert.deepEqual(pending.map(n => n.active), [false, true, false, false]);
+  assert.deepEqual(pending.map(n => n['aria-pressed']), pending.map(n => n.active));
+  assert.deepEqual(pending.map(n => n['aria-busy']), [false, false, true, false]);
+  assert.ok(contents(render()).some(n => n?.tag === 'progress'));
+  display.loading = display.showLoading = false;
+  display.failure = 'timeout';
+  assert.ok(!pills().some(n => n['aria-busy']));
+  assert.equal(pills()[1].active, true);
+  const stale = contents(render());
+  assert.ok(stale.some(n => n?.tag === ui.StateDot && n.state === 'warning'));
+  assert.ok(stale.some(n => n?.tag === ui.IconWarningOutlineRegular));
+  display.displayedRange = 900;
+  display.failure = null;
+  assert.equal(pills()[2].active, true);
+});
+
 test('empty, loading and retry states follow DSH, including the last good time range', async () => {
   const lang = await locale();
   const display = {showLoading: true};
   const render = monitor(display, lang.t);
   lang.select('zh');
-  assert.ok(contents(render('')).includes('请在「插件 → Radiance 原生监控面板」中检查地址。'));
+  assert.ok(contents(render('')).includes('请在「插件 → Radiance 监控面板」中检查地址。'));
   assert.ok(contents(render()).includes('正在连接 Radiance…'));
   display.view = {now: 300, service: {host: {}, models: [], cards: []}};
   display.displayedRange = 60;

@@ -1,4 +1,4 @@
-// The two halves share the same single cancellable Typert endpoint. No Session
+// The two halves share a cancellable Typert namespace. No Session
 // binding or command/run events: a monitoring read must never enter a chat log.
 export const PACKAGE = '@wuzicangjie/dsh-radiance-monitor';
 export const SERVICE = 'radianceMonitor';
@@ -40,3 +40,21 @@ export const descriptor = {
   }}],
   result: {mode: 'src-json'},
 };
+
+function parseKeyInput(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 4 ||
+      typeof input.origin !== 'string' || !Number.isSafeInteger(input.revision) || !Number.isSafeInteger(input.generation) ||
+      typeof input.value !== 'string' || !/^[\x21-\x7e]+$/.test(input.value.trim())) {
+    throw new TypeError('Invalid credential request');
+  }
+  return {origin: input.origin, revision: input.revision, generation: input.generation, value: input.value.trim()};
+}
+
+export const keyDescriptors = [
+  {...descriptor, id: PACKAGE + ':keyStatus', method: 'keyStatus', parameters: []},
+  {...descriptor, id: PACKAGE + ':saveKey', method: 'saveKey', parameters: [
+    {name: 'input', wire: 'input', source: 'json', codec: {
+      mode: 'strict', typeSymbol: 'KeyInput', create: () => ({parse: parseKeyInput}),
+    }},
+  ]},
+];

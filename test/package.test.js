@@ -25,7 +25,8 @@ test('public package, standalone lazy Client, safe exported icon and metadata', 
   assert.equal(typeof (await import(PACKAGE)).apply, 'function');
   for (const id of ['en', 'zh']) {
     const {meta} = JSON.parse(await read(manifest.exports['./locale/*.json'].replace('*', id)));
-    assert.ok(meta.title.includes('Radiance') && meta.description);
+    assert.equal(meta.title, id === 'zh' ? 'Radiance 监控面板' : 'Radiance monitor');
+    assert.ok(meta.description);
   }
   const xml = await read(manifest.exports['./icon']);
   const parser = new SaxesParser({xmlns: true});

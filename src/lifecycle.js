@@ -1,8 +1,8 @@
-export async function mountMonitor(ctx, pkg, endpoint, ready) {
+export async function mountMonitor(ctx, pkg, descriptors, ready) {
   // The namespace is a separate Cordis dependency created by $mount. Adding
   // it to the parent would prevent that parent from ever starting.
-  const unmount = await ctx.remote.$mount({package: pkg, descriptors: [endpoint]});
-  const panel = ctx.inject([`remote.${endpoint.namespace}`], ready);
+  const unmount = await ctx.remote.$mount({package: pkg, descriptors});
+  const panel = ctx.inject([`remote.${descriptors[0].namespace}`], ready);
   await panel;
   return async () => {
     await panel.dispose();
@@ -50,12 +50,12 @@ export async function saveAddress(form, revision, {ipAddress, port, autoSync = f
   } catch { return 'notSaved'; }
 }
 
-export function registerSettings(ctx, pkg, panel, Settings) {
+export function registerSettings(ctx, pkg, panel, Settings, remote) {
   ctx.inject(['configForms'], function radianceConnection(child) {
     const form = child.configForms.get(panel);
     child.slots.inject('plugins.bundle.config', () => child.slots.register({
       name: 'plugins.bundle.config', key: pkg, locale: panel,
-      inject: () => ({hooks: {radianceConfig: form}, save: (revision, value) => saveAddress(form, revision, value)}),
+      inject: () => ({hooks: {radianceConfig: form}, remote, save: (revision, value) => saveAddress(form, revision, value)}),
     }, Settings));
   });
 }

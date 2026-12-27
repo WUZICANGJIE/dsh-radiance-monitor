@@ -8,7 +8,7 @@ Check Radiance throughput, queued requests, KV cache and GPU usage in the [DeepS
 
 ## Install
 
-You need a DSH owner session. Set `RADIANCE_API_KEY` on the DSH host. **The key travels over unencrypted HTTP to the address you specify. Use a trusted network only.** If you have a local copy installed, disable it first and enter the address again after installation.
+You need a DSH owner session. **The key travels over unencrypted HTTP to the address you specify. Use a trusted network only.** If you have a local copy installed, disable it first and enter the address again after installation.
 
 ```sh
 dsh plugin --profile web add @wuzicangjie/dsh-radiance-monitor
@@ -18,12 +18,15 @@ Restart DSH and reload the page.
 
 ## Get started
 
-1. Open **Plugins → Radiance monitor**, fill in **IP address** (private IPv4) and **Port**, then click **Save**.
-2. Open **Radiance** in the sidebar and select a model and time range. Both settings and the dashboard follow the DSH interface language (Simplified Chinese or English).
+1. Open **Plugins → Radiance monitor**, enter the **IP address** (private IPv4) and **Port**, check the target and click **Save**. After an address change, monitoring and sync send the current key to the new server.
+2. Enter a new **API Key** and click **Save key**. Leave the field blank to keep the current key. You can also set `RADIANCE_API_KEY` on the DSH host. A key saved in DSH takes precedence without changing the environment variable.
+3. Open **Radiance** in the sidebar and select a model and time range. The interface follows the DSH language.
+
+Monitoring, sync and the `radiance` provider share `RADIANCE_API_KEY`. Replacing it affects other configurations using that reference. If an old route still points to another server, check and correct its address in model settings before saving the key.
 
 ## Optional model sync
 
-Leave sync off if you only want to monitor the server. If you enable **Auto Sync Models** and click **Save**, DSH checks the catalog at startup, when the connection changes and every 30 seconds thereafter, even with the dashboard closed.
+Leave sync off if you only want to monitor the server. If you enable **Auto Sync Models** and click **Save**, DSH checks the catalog at startup, after connection changes or a key save here, and every 30 seconds thereafter, even with the dashboard closed.
 
 Sync uses model types, capabilities and names to skip dedicated models such as speech recognizers, speech synthesizers, embedding models, rerankers and image generators. They still appear on the dashboard. Chat models that accept images or audio remain selectable.
 

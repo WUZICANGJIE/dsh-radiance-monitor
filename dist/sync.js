@@ -3,6 +3,7 @@ import {isDeepStrictEqual} from 'node:util';
 
 const path = ['providers', 'radiance'];
 const ns = 'llm-pi-ai';
+export const KEY_REF = 'RADIANCE_API_KEY';
 // A timer created directly inside a volatile update inherits the loader's HMR
 // transaction, which cannot host another settings mutation. Capture outside it.
 const scope = new AsyncResource('RadianceModelSync');
@@ -20,12 +21,33 @@ function ownsRoute(llm) {
   return active;
 }
 
+function matchesTarget(route, origin) {
+  return route?.apiKeyEnv === KEY_REF && route.baseURL?.replace(/\/+$/, '') === origin + '/v1';
+}
+
+// Sync may be off or have failed after an address change. A previous route
+// still resolves the same credential on its next request, even after restart.
+export function canShareKey(rows, llm, origin) {
+  const doc = rows.find(row => row.ns === ns);
+  if (!doc?.value || !llm || doc.base?.providers?.radiance) return false;
+  const route = doc.value.providers?.radiance;
+  if (route && !matchesTarget(route, origin)) return false;
+  for (const row of rows) {
+    if (row.value?.apiKeyEnv === KEY_REF) return false;
+    for (const [name, provider] of Object.entries(row.value?.providers ?? {})) {
+      if (provider?.apiKeyEnv === KEY_REF && (row !== doc || name !== 'radiance')) return false;
+    }
+  }
+  try { return ownsRoute(llm) === Boolean(route); }
+  catch { return false; }
+}
+
 export async function syncOnce(settings, origin, signal, load, llm, editor) {
   const doc = document(settings);
   if (!doc || doc.revision == null) throw new Error('provider unavailable');
   const route = doc.value.providers?.radiance;
   const baseURL = origin + '/v1';
-  const matches = route?.baseURL?.replace(/\/+$/, '') === baseURL && route.apiKeyEnv === 'RADIANCE_API_KEY';
+  const matches = matchesTarget(route, origin);
   const previous = matches ? doc.user?.providers?.radiance?.models ?? route.models ?? [] : [];
   const models = await load(previous);
   signal.throwIfAborted();
@@ -45,7 +67,7 @@ export async function syncOnce(settings, origin, signal, load, llm, editor) {
     if (!models.length) delete providers.radiance;
     else if (matches) providers.radiance = {...providers.radiance, models};
     else providers.radiance = {
-      apiKeyEnv: 'RADIANCE_API_KEY', api: 'openai-completions', baseURL, displayName: 'Radiance',
+      apiKeyEnv: KEY_REF, api: 'openai-completions', baseURL, displayName: 'Radiance',
       compat: {supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: true,
         maxTokensField: 'max_tokens', thinkingFormat: 'openai'},
       models,
@@ -101,4 +123,5 @@ export function watchModels(ctx, getOrigin, load) {
   ctx.on('loader/volatile-update', restart);
   ctx.effect(() => stop);
   restart();
+  return restart;
 }

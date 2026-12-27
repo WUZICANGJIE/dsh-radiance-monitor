@@ -1,7 +1,7 @@
 import Schema from '@deepseek-ai/schemastery';
 import {chatSupport, mapModels} from './catalog.js';
-import {watchModels} from './sync.js';
-import {PACKAGE, SERVICE, DEFAULT_IP, DEFAULT_PORT, PRIVATE_IP, monitorOrigin, descriptor} from './contract.js';
+import {KEY_REF, canShareKey, watchModels} from './sync.js';
+import {PACKAGE, SERVICE, DEFAULT_IP, DEFAULT_PORT, PRIVATE_IP, monitorOrigin, descriptor, keyDescriptors} from './contract.js';
 
 export const inject = ['credentials', 'typert'];
 export const Config = Schema.object({
@@ -137,7 +137,7 @@ function modelInfo(data, text, since, now) {
 
 async function resolveKey(credentials) {
   try {
-    const key = (await credentials.resolve('RADIANCE_API_KEY'))?.value?.trim();
+    const key = (await credentials.resolve(KEY_REF))?.value?.trim();
     return key && /^[\x21-\x7e]+$/.test(key) ? key : null;
   } catch { return null; }
 }
@@ -193,8 +193,18 @@ async function readHistory(origin, credentials, query, signal) {
   return result;
 }
 
+// Project presence only. Even a masked preview stays on the Host.
+function keyState(info) {
+  if (info?.writable !== true) return 'keyReadOnly';
+  if (info.configured === false) return 'keyMissing';
+  if (info.configured !== true) return 'keyReadOnly';
+  if (info.source === 'file') return 'keyStored';
+  return ['env', 'project-env', 'user-env'].includes(info.source) ? 'keyEnvironment' : 'keyReadOnly';
+}
+
 export function apply(ctx, config = Config({})) {
-  watchModels(ctx, () => config.autoSync?.get() === true ? monitorOrigin(config.ipAddress.get(), config.port.get()) : null,
+  let generation = 0;
+  const restartSync = watchModels(ctx, () => config.autoSync?.get() === true ? monitorOrigin(config.ipAddress.get(), config.port.get()) : null,
     (origin, signal, previous) => loadCatalog(ctx.credentials, origin, signal, previous));
   let lifetime = new AbortController();
   ctx.on('loader/volatile-update', () => {
@@ -206,6 +216,42 @@ export function apply(ctx, config = Config({})) {
     // Use the caller context supplied by Cordis so shared/non-owner peers
     // cannot use this monitor, even if their general RPC policy allows it.
     ctx, [Symbol.for('cordis.tracker')]: {associate: SERVICE, property: 'ctx'},
+    async keyStatus() {
+      if (this.ctx.invocation?.peer?.principal?.kind !== 'owner') return failure('denied');
+      try {
+        const state = keyState(await ctx.credentials.describe(KEY_REF));
+        return {state, generation};
+      } catch { return failure('keyUnavailable'); }
+    },
+    async saveKey(input, signal) {
+      if (this.ctx.invocation?.peer?.principal?.kind !== 'owner') return failure('denied');
+      const active = lifetime.signal;
+      try {
+        // ConfigEditor uses this same queue for address and provider changes.
+        // Check the effective target *inside* it, not just on the settings page.
+        return await ctx.get('hmr').runExclusive(async () => {
+          const settings = ctx.get('settings');
+          if (settings?.writable !== true) return failure('keyReadOnly');
+          const rows = settings.describe({redactSecrets: true});
+          const target = rows.find(row => row.ns === PACKAGE + ':radiance');
+          const origin = monitorOrigin(config.ipAddress.get(), config.port.get());
+          if (active.aborted || signal.aborted || !origin || origin !== input.origin ||
+              target?.revision !== input.revision || monitorOrigin(target.value.ipAddress, target.value.port) !== origin ||
+              input.generation !== generation) return failure('keyConflict');
+          if (!canShareKey(rows, ctx.get('llm'), origin)) return failure('keyRouteConflict');
+          const credentials = ctx.credentials;
+          if (keyState(await credentials.describe(KEY_REF)) === 'keyReadOnly') return failure('keyReadOnly');
+          if (active.aborted || signal.aborted) return failure('keyConflict');
+          await credentials.set(KEY_REF, input.value);
+          generation++;
+          // Do not let an in-flight sync publish a catalog fetched with the old key.
+          if (!active.aborted) restartSync();
+          const saved = await credentials.resolve(KEY_REF);
+          if (saved?.source !== 'file' || saved.value !== input.value || active.aborted) return failure('keyUnconfirmed');
+          return {state: 'keySaved', generation};
+        });
+      } catch { return failure('keyUnconfirmed'); }
+    },
     async history(query, signal) {
       if (this.ctx.invocation?.peer?.principal?.kind !== 'owner') return failure('denied');
       try {
@@ -219,5 +265,5 @@ export function apply(ctx, config = Config({})) {
   service.typertRemote = {service, serviceKey: SERVICE, namespace: SERVICE};
   ctx.provide(SERVICE, service);
   ctx.typert.register({package: PACKAGE, face: 'host', schemas: [],
-    model: {services: [], events: [], objects: []}, invocations: [descriptor]});
+    model: {services: [], events: [], objects: []}, invocations: [descriptor, ...keyDescriptors]});
 }

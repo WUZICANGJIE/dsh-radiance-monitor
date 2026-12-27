@@ -1,5 +1,8 @@
 // This source is assembled inside the ModuleLoader factory by build.mjs.
-function createPlugin(React, css, labels, Switch) {
+function createPlugin(React, css, labels, {
+  Button, Input, Pill, StateDot, Switch, Tag, Tooltip,
+  IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconRightUpOutlineRegular, IconWarningOutlineRegular,
+}) {
   const h = React.createElement;
   const {useState, useMemo, useEffect, useId} = React;
   const panel = PACKAGE + ':radiance';
@@ -20,19 +23,83 @@ function createPlugin(React, css, labels, Switch) {
     return pathIcon('M5 4h14a2.5 2.5 0 0 1 2.5 2.5v11A2.5 2.5 0 0 1 19 20H5a2.5 2.5 0 0 1-2.5-2.5v-11A2.5 2.5 0 0 1 5 4ZM5.5 13H8l2.5-5 3 8 2.5-5 1 2h1.5', size);
   }
 
-  function Settings({view, useRadianceConfig, useRemoteAccess, save, t}) {
+  function KeyForm({origin, revision, remote, setSaving, t}) {
+    const input = React.useRef(null);
+    const submitting = React.useRef(false);
+    const [status, setStatus] = useState(null);
+    const [filled, setFilled] = useState(false);
+    const [feedback, setFeedback] = useState(null);
+    const hint = useId();
+    const message = useId();
+    useEffect(() => {
+      if (!origin) return;
+      const controller = new AbortController();
+      async function check() {
+        try {
+          const reply = await remote.keyStatus(controller.signal);
+          if (!controller.signal.aborted) setStatus(reply.ok ? reply.value : {error: 'keyUnavailable'});
+        } catch {
+          if (!controller.signal.aborted) setStatus({error: 'keyUnavailable'});
+        }
+      }
+      void check();
+      return () => controller.abort();
+    }, [origin, remote]);
+    const busy = feedback === 'saving';
+    const locked = busy || !origin || !Number.isSafeInteger(status?.generation) || status.state === 'keyReadOnly';
+    async function submit(event) {
+      event.preventDefault();
+      if (locked || submitting.current) return;
+      const value = input.current.value.trim();
+      if (!value) return;
+      if (!/^[\x21-\x7e]+$/.test(value)) { setFeedback('keyInvalid'); return; }
+      submitting.current = true;
+      setSaving(true);
+      setFeedback('saving');
+      input.current.value = '';
+      setFilled(false);
+      try {
+        const reply = await remote.saveKey({origin, revision, generation: status.generation, value});
+        if (reply.ok && reply.value?.state === 'keySaved') {
+          setStatus({state: 'keyStored', generation: reply.value.generation});
+          setFeedback('keySaved');
+        } else {
+          setFeedback(reply.ok && reply.value?.error ? reply.value.error : 'keyUnconfirmed');
+        }
+      } catch { setFeedback('keyUnconfirmed'); }
+      finally { submitting.current = false; setSaving(false); }
+    }
+    const state = !origin ? 'keyNeedsAddress' : status?.error ?? status?.state ?? 'keyChecking';
+    return h('form', {className: 'rd24-key', onSubmit: submit},
+      h('label', null, t('apiKey'), h(Input, {
+        ref: input, type: 'password', autoComplete: 'new-password', spellCheck: false, disabled: locked,
+        className: 'rd24-input', 'aria-describedby': `${message} ${hint}`,
+        onChange: e => { setFilled(!!e.target.value.trim()); setFeedback(null); },
+      })),
+      h(Button, {type: 'submit', size: 'sm', variant: 'outline', className: 'rd24-save', disabled: locked || !filled},
+        t(busy ? 'saving' : 'saveKey')),
+      h('div', {id: message, role: feedback && !busy && feedback !== 'keySaved' ? 'alert' : 'status'}, t(feedback ?? state)),
+      h('div', {id: hint, className: 'rd24-hint'}, t('keyHint')));
+  }
+
+  function Settings({view, useRadianceConfig, useRemoteAccess, save, remote, t}) {
     const source = useRadianceConfig(s => s);
     const allowed = useRemoteAccess('settings/mutate');
+    const describe = useRemoteAccess('credentials/describe');
+    const write = useRemoteAccess('credentials/set');
+    const checkKey = useRemoteAccess(SERVICE + '/keyStatus');
+    const writeKey = useRemoteAccess(SERVICE + '/saveKey');
+    const [savingKey, setSavingKey] = useState(false);
     const [draft, setDraft] = useState(null);
     const [feedback, setFeedback] = useState(null);
     const submitting = React.useRef(false);
     const alertId = useId();
     const syncHintId = useId();
-    if (view !== 'page' || !allowed) return null;
+    if (view !== 'page' || allowed !== true) return null;
     if (source.status === 'unavailable') return h('div', {lang: t('lang'), role: 'status'}, t('settingsUnavailable'));
     const ready = source.status === 'ready' && source.value != null;
     const busy = feedback === 'saving';
-    const locked = !ready || !source.writable || busy;
+    const locked = !ready || !source.writable || busy || savingKey;
     const current = {ipAddress: source.value?.ipAddress ?? '', port: String(source.value?.port ?? ''),
       autoSync: source.value?.autoSync === true && monitorOrigin(source.value.ipAddress, source.value.port) !== null,
       revision: source.revision};
@@ -41,7 +108,8 @@ function createPlugin(React, css, labels, Switch) {
     const changed = values.ipAddress !== current.ipAddress || values.port !== current.port || values.autoSync !== current.autoSync;
     const error = ready && !source.writable ? 'readOnly' : feedback && !busy && feedback !== 'saved' ? feedback : null;
     function field(name, problem) {
-      return h('label', null, t(name), h('input', {
+      return h('label', null, t(name), h(Input, {
+        className: 'rd24-input',
         type: 'text', inputMode: name === 'port' ? 'numeric' : 'decimal', value: values[name], disabled: locked,
         autoComplete: 'off', spellCheck: false, 'aria-invalid': error === problem,
         'aria-describedby': error === problem ? alertId : undefined,
@@ -60,10 +128,16 @@ function createPlugin(React, css, labels, Switch) {
         setFeedback(result);
       } finally { submitting.current = false; }
     }
-    return h('form', {className: 'rd24-connection', lang: t('lang'), onSubmit: submit},
+    const canSetKey = ready && source.writable === true && Number.isSafeInteger(source.revision) &&
+      describe === true && write === true && checkKey === true && writeKey === true;
+    // Replacing the form clears any unsubmitted password when the target or revision changes.
+    const origin = !busy && !changed && values.revision === source.revision
+      ? monitorOrigin(source.value?.ipAddress, source.value?.port) : null;
+    return h('div', {className: 'rd24-connection', lang: t('lang')},
       h('style', null, css),
-      wrap('rd24-fields', field('ipAddress', 'invalidIp'), field('port', 'invalidPort'),
-        h('button', {type: 'submit', disabled: locked || !changed, 'aria-live': 'polite'},
+      h('form', {className: 'rd24-fields', onSubmit: submit}, field('ipAddress', 'invalidIp'), field('port', 'invalidPort'),
+        h(Button, {type: 'submit', variant: 'primary', size: 'sm', className: 'rd24-save',
+          disabled: locked || !changed, 'aria-live': 'polite'},
           t(busy ? 'saving' : feedback === 'saved' ? 'saved' : 'save')),
         wrap('rd24-sync',
           h('label', null, t('autoSync'), h(Switch, {
@@ -72,7 +146,9 @@ function createPlugin(React, css, labels, Switch) {
             onChange: autoSync => { setDraft({...values, autoSync}); setFeedback(null); },
           })),
           h('div', {id: syncHintId}, t('autoSyncHint'))),
-        error && h('span', {role: 'alert', id: alertId}, t(error))));
+        error && h('span', {role: 'alert', id: alertId}, t(error))),
+      canSetKey && h(KeyForm, {key: `${source.revision}:${origin}`, origin, revision: source.revision,
+        remote, setSaving: setSavingKey, t}));
   }
 
   function components(ctx, t, lifetime, leave) {
@@ -180,7 +256,7 @@ function createPlugin(React, css, labels, Switch) {
         !cards ? span('rd-muted', t('na')) : !cards.length ? span('rd-muted', t('noGpu')) : cards.map((c, i) => {
           const used = valid(c.free_bytes) && valid(c.vram_bytes) && c.free_bytes <= c.vram_bytes ? c.vram_bytes - c.free_bytes : null;
           return h('div', {className: 'rd-gpu', key: i},
-            wrap('rd-device', span('rd-chip', t('gpu'), ' ', num(c.card)), h('b', null, c.name ?? t('na'))),
+            wrap('rd-device', h(Tag, {tone: 'neutral'}, t('gpu'), ' ', num(c.card)), h('b', null, c.name ?? t('na'))),
             wrap('rd-stats',
               h(Stat, {title: 'busy', value: percent(c.busy), trend: trends[i]}),
               h(Stat, {title: 'temperature', value: metric(c.temp_c), unit: '°C'}),
@@ -252,6 +328,17 @@ function createPlugin(React, css, labels, Switch) {
               h('td', null, num(m.in_flight)), h('td', null, num(m.waiting)), h('td', null, num(m.max_num_seqs))))))));
     }
 
+    // Keep focus on the select when polling replaces an option. A menu focuses a transient row.
+    function ModelPicker({choices, value, onChange}) {
+      return h('span', {className: 'rd-model-picker'},
+        h(Tooltip, {label: value, side: 'bottom', portal: true},
+          h('select', {'aria-label': t('model'), value, onChange: e => {
+            // The first resident can be displayed while the history selection is still null.
+            if (e.target.value !== value) onChange(e.target.value);
+          }}, ...choices.map(id => h('option', {key: id, value: id}, id)))),
+        h(IconChevronDownOutlineRegular, {className: 'rd-model-arrow', size: 16}));
+    }
+
     function Dashboard({origin, selected}) {
       const [range, setRange] = useState(300);
       const [model, setModel] = useState(null);
@@ -275,6 +362,7 @@ function createPlugin(React, css, labels, Switch) {
       const current = view?.id ? service?.models?.find(m => m.id === view.id) : null;
       const choices = (service?.models ?? []).filter(m => m.state === 'resident' && m.id).map(m => m.id);
       const stale = !!failure || showLoading;
+      const lastUpdate = view && `${t('stale')} ${clock(view.now)}`;
       const target = t('range' + range);
       const prefix = range !== displayedRange ? target + ' · ' : '';
       const message = failure ? prefix + t(partial ? 'modelRetry' : 'retry', {error: t(failure)}) : null;
@@ -282,8 +370,8 @@ function createPlugin(React, css, labels, Switch) {
         failure ? h('details', {className: 'rd-warning',
         onKeyDown: e => {if (e.key === 'Escape') e.currentTarget.open = false;},
         onBlur: e => {if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;}},
-        h('summary', null, pathIcon('M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18ZM12 8v5m0 3h.01'),
-          h('span', {role: 'status'}, message), pathIcon('M6 9l6 6 6-6')),
+        h('summary', null, h(IconWarningOutlineRegular, {size: 16}),
+          h('span', {role: 'status'}, message), h(IconChevronDownOutlineRegular, {size: 16})),
         h('div', {className: 'rd-detail', 'aria-hidden': true}, message)) :
         showLoading ? h('div', {className: 'rd-loading', role: 'status'}, h('progress', null),
           view ? t('loading', {range: target}) : t('connecting')) :
@@ -291,25 +379,30 @@ function createPlugin(React, css, labels, Switch) {
       return h('div', {className: 'dsh-radiance-monitor', lang: t('lang')}, h('style', null, css),
         h('div', {className: 'rd-shell'},
           h('header', {className: 'rd-header'},
-            wrap('rd-brand', h('button', {className: 'rd-back', type: 'button', onClick: leave, title: t('back'), 'aria-label': t('back')},
-              pathIcon('M19 12H5M11 6l-6 6 6 6')), h('h1', null, t('title')),
+            wrap('rd-brand',
+              h(Tooltip, {label: t('back'), side: 'bottom', portal: true},
+                h(Button, {className: 'rd-back', type: 'button', variant: 'ghost', size: 'sm', onClick: leave,
+                  'aria-label': t('back'), icon: h(IconChevronLeftOutlineRegular, {size: 16})})),
+              h('h1', null, t('title')),
               service?.version && span('rd-version', service.version.replace(/^v?/, 'v'))),
             wrap('rd-actions',
-              h('div', {className: 'rd-status', title: view ? `${t('stale')} ${clock(view.now)}` : undefined},
-                view && !stale && span('rd-dot'), view && (stale ? `${t('stale')} ${clock(view.now)}` : t('live'))),
-              origin && h('a', {href: origin + '/', target: '_blank', rel: 'noopener noreferrer', referrerPolicy: 'no-referrer',
-                'aria-label': t('open'), title: t('open')}, span('rd-link-label', t('open')), pathIcon('M7 17 17 7M7 7h10v10')))),
+              view && h(Tooltip, {label: lastUpdate, disabled: stale, side: 'bottom', portal: true},
+                wrap('rd-status', h(StateDot, {state: stale ? 'warning' : 'done', size: 8}), stale ? lastUpdate : t('live'))),
+              origin && h(Tooltip, {label: t('open'), side: 'bottom', portal: true},
+                h('a', {href: origin + '/', target: '_blank', rel: 'noopener noreferrer', referrerPolicy: 'no-referrer',
+                  'aria-label': t('open')}, span('rd-link-label', t('open')), h(IconRightUpOutlineRegular, {size: 16}))))),
           wrap('rd-body',
             wrap('rd-toolbar',
               wrap('rd-title-block',
                 view && wrap('rd-model',
-                  choices.length > 1 ? h('select', {'aria-label': t('model'), value: switching ? model : view.id, onChange: e => setModel(e.target.value)},
-                    ...choices.map(id => h('option', {key: id, value: id}, id))) :
-                    h('h2', {title: view.id ?? undefined}, view.id ?? (service.models ? t('noModel') : t('na'))),
-                  view.id && span('rd-badge', t('resident')), !switching && current?.pinned && span('rd-chip', t('pinned'))),
+                  choices.length > 1 ? h(ModelPicker, {choices, value: switching ? model : view.id, onChange: setModel}) :
+                    view.id ? h(Tooltip, {label: view.id, onlyWhenClipped: true, side: 'bottom', portal: true},
+                      h('h2', null, view.id)) : h('h2', null, service.models ? t('noModel') : t('na')),
+                  view.id && h(Tag, {tone: 'success'}, t('resident')),
+                  !switching && current?.pinned && h(Tag, {tone: 'neutral', className: 'rd-pinned'}, t('pinned'))),
                 status),
               origin !== null && h('div', {role: 'group', 'aria-label': t('timeRange'), className: 'rd-range'},
-                ...RANGES.map(n => h('button', {key: n, type: 'button', 'aria-pressed': n === displayedRange,
+                ...RANGES.map(n => h(Pill, {key: n, active: n === displayedRange, 'aria-pressed': n === displayedRange,
                   'aria-busy': loading && n === range, onClick: () => setRange(n)}, t('range' + n))))),
             view && h(React.Fragment, null,
               view.id ? h('div', {className: 'rd-grid' + (switching || !view.model ? ' rd-pending-model' : ''), 'aria-busy': loading},
@@ -334,8 +427,8 @@ function createPlugin(React, css, labels, Switch) {
     inject: ['remote', 'typert', 'slots', 'layout', 'locale'],
     apply(ctx, config) {
       ctx.effect(() => ctx.locale.register(panel, labels));
-      registerSettings(ctx, PACKAGE, panel, Settings);
-      return mountMonitor(ctx, PACKAGE, descriptor, function radianceLiveMonitor(child) {
+      return mountMonitor(ctx, PACKAGE, [descriptor, ...keyDescriptors], function radianceLiveMonitor(child) {
+        registerSettings(child, PACKAGE, panel, Settings, child.remote[SERVICE]);
         registerPanel(child, panel, child.locale.bind(panel), Icon, components, config);
       });
     },
