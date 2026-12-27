@@ -86,6 +86,15 @@ test('returning to the automatic model immediately restores its own range and sa
   assert.equal(panelDisplay(partial, 300, 'a').displayedRange, 60);
 });
 
+test('a new selection of a returning model waits for its own history, not the fallback frame', () => {
+  const last = {id: 'b'};
+  const fallback = panelResult({}, {view: sample(100, 'a')}, 300, last);
+  assert.equal(panelDisplay(fallback, 300, last).switching, false);
+  const retry = panelDisplay(fallback, 300, {id: 'b'});
+  assert.ok(retry.switching && retry.loading);
+  assert.equal(panelDisplay(fallback, 300, {id: 'a'}).switching, false);
+});
+
 test('model failures preserve a coherent snapshot but never substitute a different model or uptime', () => {
   const initial = panelResult({}, {view: sample(100)}, 300, 'm');
   const broken = {...sample(102), model: null, modelError: 'timeout'};

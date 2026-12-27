@@ -91,7 +91,8 @@ export function panelDisplay(result, range, selection, delayed = false) {
   const loading = result.range !== range || result.selection !== selection;
   // The first resident was chosen automatically (selection === null). If
   // the user picks it explicitly after a failed switch, its frame is valid.
-  const switching = !!snapshot && snapshot.selection !== selection && snapshot.view.id !== selection;
+  const requestedId = selection?.id ?? selection;
+  const switching = !!snapshot && snapshot.selection !== selection && snapshot.view.id !== requestedId;
   return {
     view: snapshot?.view, loading, switching, showLoading: loading && (!snapshot || switching || delayed || !!result.error),
     displayedRange: switching ? range : snapshot?.range ?? range,

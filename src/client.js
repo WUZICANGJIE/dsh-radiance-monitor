@@ -1,7 +1,7 @@
 // This source is assembled inside the ModuleLoader factory by build.mjs.
 function createPlugin(React, css, labels, {
-  Button, Input, Pill, StateDot, Switch, Tag, Tooltip,
-  IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconRightUpOutlineRegular, IconWarningOutlineRegular,
+  Button, Input, Menu, Pill, StateDot, Switch, Tag, Tooltip,
+  IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconRightUpOutlineRegular, IconWarningOutlineRegular,
 }) {
   const h = React.createElement;
   const {useState, useMemo, useEffect, useId} = React;
@@ -328,23 +328,96 @@ function createPlugin(React, css, labels, {
               h('td', null, num(m.in_flight)), h('td', null, num(m.waiting)), h('td', null, num(m.max_num_seqs))))))));
     }
 
-    // Keep focus on the select when polling replaces an option. A menu focuses a transient row.
-    function ModelPicker({choices, value, onChange}) {
-      return h('span', {className: 'rd-model-picker'},
-        h(Tooltip, {label: value, side: 'bottom', portal: true},
-          h('select', {'aria-label': t('model'), value, onChange: e => {
-            // The first resident can be displayed while the history selection is still null.
-            if (e.target.value !== value) onChange(e.target.value);
-          }}, ...choices.map(id => h('option', {key: id, value: id}, id)))),
-        h(IconChevronDownOutlineRegular, {className: 'rd-model-arrow', size: 16}));
+    function ModelPicker({choices, value, empty, onChange}) {
+      const [focused, setFocused] = useState(null);
+      const open = focused !== null;
+      const trigger = React.useRef(null);
+      const rows = React.useRef([]);
+      const label = t('model');
+      const multiple = choices.length > 1;
+      const anchorFocused = React.useRef(false);
+      const anchorProps = {
+        ref: trigger,
+        onFocus: () => { anchorFocused.current = true; },
+        onBlur: () => { anchorFocused.current = false; },
+      };
+      // When only one resident remains the button becomes a plain heading.
+      React.useLayoutEffect(() => {
+        if (anchorFocused.current) trigger.current?.focus({preventScroll: true});
+      }, [multiple]);
+
+      function close() {
+        setFocused(null);
+        trigger.current?.focus({preventScroll: true});
+      }
+      // A poll can replace just the focused row, even at the same list length.
+      // Never transfer its pending activation to a different model at that index.
+      const focusedIndex = open ? choices.indexOf(focused) : -1;
+      const previousFocus = React.useRef(null);
+      React.useLayoutEffect(() => {
+        const previous = previousFocus.current;
+        previousFocus.current = {id: focused, index: focusedIndex};
+        if (!open) return;
+        if (!multiple || focusedIndex < 0) return close();
+        // Keyed rows retain focus across reorders. Leave manual scrolling alone otherwise.
+        if (previous?.id === focused && previous.index !== focusedIndex) {
+          const row = rows.current[focusedIndex];
+          if (row?.matches(':focus')) row.scrollIntoView({block: 'nearest', inline: 'nearest'});
+        }
+      }, [open, focused, focusedIndex, multiple]);
+      function navigate(event, index = focusedIndex) {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+        if (!open) {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            setFocused(value);
+          }
+          return;
+        }
+        if (event.key === 'Tab') {
+          // DSH settles a menu row on Tab. Leave from the trigger instead.
+          event.stopPropagation();
+          close();
+          return;
+        }
+        const count = choices.length;
+        const next = {ArrowDown: (index + 1) % count, ArrowUp: (index + count - 1) % count,
+          Home: 0, End: count - 1}[event.key];
+        if (typeof next !== 'number') return;
+        event.stopPropagation();
+        event.preventDefault();
+        rows.current[next]?.focus();
+      }
+      if (!multiple) return h(Tooltip, {label: value || empty, onlyWhenClipped: true, side: 'bottom', portal: true},
+        h('h2', {...anchorProps, tabIndex: -1}, value || empty));
+      const anchor = h(Tooltip, {label: value, disabled: open, side: 'bottom', portal: true},
+        h(Button, {...anchorProps, type: 'button', className: 'rd-model-trigger', variant: 'outline', size: 'sm',
+          'aria-label': `${label}: ${value}`, 'aria-haspopup': 'menu', 'aria-expanded': open,
+          onKeyDown: navigate, onClick: () => setFocused(open ? null : value)},
+        span('rd-model-label', value), h(IconChevronDownOutlineRegular, {size: 16, 'aria-hidden': true})));
+      return h(Menu, {anchor, open, portal: true, autoFocus: false, maxVisibleRows: 7,
+        className: 'rd-model-picker', returnFocus: () => trigger.current, onClose: () => setFocused(null)},
+        open && h('div', {className: 'rd24-model-options', role: 'group', 'aria-label': label},
+          ...choices.map((id, index) => h(Button, {key: id, type: 'button', variant: 'ghost', role: 'menuitemradio',
+            'aria-checked': id === value, tabIndex: -1, autoFocus: id === focused, onFocus: () => setFocused(id),
+            ref: node => { rows.current[index] = node; }, onKeyDown: event => navigate(event, index),
+            onClick: () => {
+              // The first resident can be displayed while the history selection is still null.
+              if (id !== value) onChange(id);
+              close();
+            }}, span('rd-model-label', id),
+            id === value && h(IconCheckOutlineRegular, {size: 14, 'aria-hidden': true})))));
     }
 
     function Dashboard({origin, selected}) {
       const [range, setRange] = useState(300);
-      const [model, setModel] = useState(null);
+      // A resident can disappear, fall back to another id, then return. Give
+      // each explicit choice its own identity, even when reselecting that id.
+      const [selection, setSelection] = useState(null);
+      const model = selection?.id ?? null;
       const [result, setResult] = useState({});
       const [slowRange, setSlowRange] = useState(null);
-      const {view, loading, showLoading, switching, displayedRange, failure, partial} = panelDisplay(result, range, model, slowRange === range);
+      const {view, loading, showLoading, switching, displayedRange, failure, partial} = panelDisplay(result, range, selection, slowRange === range);
       useEffect(() => {
         if (!selected || !loading || !view || switching) { setSlowRange(null); return; }
         const timer = window.setTimeout(() => setSlowRange(range), 180);
@@ -354,13 +427,13 @@ function createPlugin(React, css, labels, {
         if (!selected || origin === null) return;
         return watchHistory({doc: document, win: window, range, model, lifetime, origin,
           request: (q, signal) => ctx.remote[SERVICE].history(q, signal),
-          publish: next => setResult(prev => panelResult(prev, next, range, model))});
-      }, [selected, range, model, origin]);
+          publish: next => setResult(prev => panelResult(prev, next, range, selection))});
+      }, [selected, range, selection, origin]);
       const trends = useMemo(() => view?.id ? sparklines(view.model?.rows ?? [], 3, view.start, view.end,
         [0, 0, view.model?.kv_bytes_total, 1, 1, 0]) : [], [view]);
       const service = view?.service;
       const current = view?.id ? service?.models?.find(m => m.id === view.id) : null;
-      const choices = (service?.models ?? []).filter(m => m.state === 'resident' && m.id).map(m => m.id);
+      const choices = [...new Set((service?.models ?? []).filter(m => m.state === 'resident' && m.id).map(m => m.id))];
       const stale = !!failure || showLoading;
       const lastUpdate = view && `${t('stale')} ${clock(view.now)}`;
       const target = t('range' + range);
@@ -395,9 +468,8 @@ function createPlugin(React, css, labels, {
             wrap('rd-toolbar',
               wrap('rd-title-block',
                 view && wrap('rd-model',
-                  choices.length > 1 ? h(ModelPicker, {choices, value: switching ? model : view.id, onChange: setModel}) :
-                    view.id ? h(Tooltip, {label: view.id, onlyWhenClipped: true, side: 'bottom', portal: true},
-                      h('h2', null, view.id)) : h('h2', null, service.models ? t('noModel') : t('na')),
+                  h(ModelPicker, {choices, value: switching ? model : view.id, onChange: id => setSelection({id}),
+                    empty: service.models ? t('noModel') : t('na')}),
                   view.id && h(Tag, {tone: 'success'}, t('resident')),
                   !switching && current?.pinned && h(Tag, {tone: 'neutral', className: 'rd-pinned'}, t('pinned'))),
                 status),

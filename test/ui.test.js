@@ -12,6 +12,7 @@ import {panelResult, requestRows, watchHistory} from '../src/history.js';
 const Switch = Symbol('DSH Switch');
 const ui = {
   Switch, Input: Symbol('Input'), Button: Symbol('Button'), Pill: Symbol('Pill'),
+  Menu: Symbol('Menu'), IconCheckOutlineRegular: Symbol('check'),
   Tooltip: Symbol('Tooltip'), StateDot: Symbol('StateDot'), Tag: Symbol('Tag'),
   IconChevronLeftOutlineRegular: Symbol('back'), IconChevronDownOutlineRegular: Symbol('down'),
   IconRightUpOutlineRegular: Symbol('open'), IconWarningOutlineRegular: Symbol('warning'),
@@ -210,7 +211,7 @@ function monitor(display, translate, components, history) {
     panelDisplay: () => ({displayedRange: 300, ...display}),
   });
   // Preserve chart memo entries when only the locale (not the data) changes.
-  const memo = [], state = [];
+  const memo = [], state = [], layout = [];
   let cursor;
   const React = {
     useState(value) {
@@ -218,6 +219,8 @@ function monitor(display, translate, components, history) {
       if (!(i in state)) state[i] = value;
       return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next; }];
     },
+    useRef: current => React.useMemo(() => ({current}), []),
+    useLayoutEffect(run, deps) { React.useMemo(() => layout.push(run), deps); },
     useEffect(run, deps) {
       if (history) React.useMemo(run, deps);
     },
@@ -233,9 +236,12 @@ function monitor(display, translate, components, history) {
     },
   };
   createPlugin(React, '', {en: english}, ui).apply({effect() {}});
-  return (ip = '192.168.1.1') => {
+  return (ip = '192.168.1.1', attachRefs) => {
     cursor = 0;
-    return Monitor({usePanelInfo: () => true, useMonitorIp: () => ip, useMonitorPort: () => 8080});
+    const tree = Monitor({usePanelInfo: () => true, useMonitorIp: () => ip, useMonitorPort: () => 8080});
+    attachRefs?.(tree);
+    for (const effect of layout.splice(0)) effect();
+    return tree;
   };
 }
 
@@ -243,13 +249,33 @@ function contents(tree) {
   const nodes = [];
   function visit(node) {
     nodes.push(node);
+    if (node?.tag === ui.Menu) visit(node.anchor);
     node?.children?.flat(Infinity).forEach(visit);
   }
   visit(tree);
   return nodes;
 }
 
-test('confirming the automatic model does not start another history request', () => {
+function picker(render) {
+  const menu = contents(render()).find(n => n?.tag === ui.Menu);
+  assert.ok(menu?.portal, 'the dashboard uses the DSH portal Menu');
+  const trigger = contents(menu.anchor).find(n => n?.tag === ui.Button);
+  assert.equal(trigger?.['aria-haspopup'], 'menu');
+  assert.equal(trigger.type, 'button');
+  assert.equal(trigger['aria-expanded'], menu.open);
+  const rows = contents(menu).filter(n => n?.role === 'menuitemradio');
+  return {trigger, rows};
+}
+
+function openPicker(render) {
+  const {trigger} = picker(render);
+  if (!trigger['aria-expanded']) trigger.onClick();
+  const {rows} = picker(render);
+  assert.ok(rows.length > 1);
+  return rows;
+}
+
+function modelMonitor() {
   const models = ['a', 'b'].map(id => ({id, state: 'resident'}));
   const view = {id: 'a', now: 60, start: 0, end: 60, service: {host: {}, models}, model: {rows: [], draft: []}};
   const requests = [];
@@ -257,7 +283,12 @@ test('confirming the automatic model does not start another history request', ()
     requests.push(query.model);
     return {ok: false};
   });
-  const choose = value => contents(render()).find(n => n?.tag === 'select').onChange({target: {value}});
+  return {view, models, requests, render};
+}
+
+test('confirming the automatic model does not start another history request', () => {
+  const {requests, render} = modelMonitor();
+  const choose = value => openPicker(render).find(row => contents(row).includes(value)).onClick();
   choose('a');
   render();
   assert.deepEqual(requests, [null], 'preserve the automatic selection and polling cursors');
@@ -266,38 +297,139 @@ test('confirming the automatic model does not start another history request', ()
   assert.deepEqual(requests, [null, 'b']);
 });
 
-test('only a multi-model select shows the DSH dropdown chevron', () => {
+test('polls reveal a moved focus without undoing manual scrolling or selecting it', () => {
+  const {models, requests, render} = modelMonitor();
+  const resident = id => ({id, state: 'resident'});
+  models.push(...['c', 'd', 'e', 'f', 'g', 'h'].map(resident));
+  const reveals = [];
+  let active = 'g';
+  function refresh() {
+    render(undefined, tree => {
+      for (const row of contents(tree).filter(n => n?.role === 'menuitemradio')) {
+        row.ref({
+          matches: selector => selector === ':focus' && active === row.key,
+          scrollIntoView: options => reveals.push([row.key, options.block]),
+        });
+      }
+    });
+  }
+  openPicker(render)[6].onFocus();
+  refresh();
+  assert.deepEqual(reveals, [], 'normal navigation already scrolls on focus');
+  models.pop();
+  models.splice(1, 0, resident('delta'));
+  refresh();
+  assert.deepEqual(reveals, [['g', 'nearest']], 'same length, focus moved below the fold');
+  refresh();
+  models[1] = resident('other');
+  refresh();
+  assert.equal(reveals.length, 1, 'leave manual scrolling alone at the same position');
+  models.unshift(models.pop());
+  refresh();
+  assert.deepEqual(reveals, [['g', 'nearest'], ['g', 'nearest']], 'pure reorder to the top');
+  active = null;
+  models.push(models.shift());
+  refresh();
+  assert.equal(reveals.length, 2, 'do not scroll after DOM focus left the row');
+  assert.deepEqual(requests, [null]);
+});
+
+test('a poll replacing the focused resident closes safely without changing history', () => {
+  const {models, requests, render} = modelMonitor();
+  let restores = 0;
+  picker(render).trigger.ref.current = {focus() { restores++; }};
+  const rows = openPicker(render);
+  rows[1].onFocus();
+  models[1] = {id: 'c', state: 'resident'};
+  render();
+  assert.equal(picker(render).trigger['aria-expanded'], false);
+  assert.equal(restores, 1);
+  models[1] = {id: 'd', state: 'resident'};
+  render();
+  assert.equal(restores, 1, 'a closed picker must not steal focus');
+  assert.deepEqual(requests, [null]);
+});
+
+test('an explicitly selected resident can be chosen again after a poll has fallen back', () => {
+  const {view, models, requests, render} = modelMonitor();
+  openPicker(render)[1].onClick();
+  view.id = 'b';
+  openPicker(render);
+  models[1] = {id: 'c', state: 'resident'};
+  view.id = 'a';
+  render();
+  assert.equal(picker(render).trigger['aria-expanded'], false);
+  models[1] = {id: 'b', state: 'resident'};
+  const rows = openPicker(render);
+  assert.deepEqual(rows.map(row => row['aria-checked']), [true, false]);
+  assert.deepEqual(requests, [null, 'b']);
+  rows[1].onClick();
+  render();
+  assert.deepEqual(requests, [null, 'b', 'b']);
+});
+
+test('arrows move focus, but Tab leaves via the trigger without activating a row', () => {
+  const {requests, render} = modelMonitor();
+  const moves = [];
+  const press = (node, key) => node.onKeyDown({key, nativeEvent: {},
+    preventDefault: () => moves.push('prevent'), stopPropagation: () => moves.push('stop')});
+  const {trigger} = picker(render);
+  trigger.ref.current = {focus: () => moves.push('trigger')};
+  assert.equal(typeof trigger.onKeyDown, 'function');
+  press(trigger, 'ArrowDown');
+  const {rows} = picker(render);
+  assert.equal(rows.length, 2);
+  rows[1].ref({focus: () => moves.push('b')});
+  press(rows[0], 'ArrowDown');
+  assert.equal(moves.at(-1), 'b');
+  moves.length = 0;
+  press(rows[1], 'Tab');
+  assert.deepEqual(moves, ['stop', 'trigger'], 'allow native Tab traversal, not DSH settlement');
+  assert.equal(picker(render).trigger['aria-expanded'], false);
+  assert.deepEqual(requests, [null]);
+});
+
+test('only a multi-model menu shows the DSH dropdown chevron', () => {
   const models = [{id: 'a', state: 'resident'}];
   const view = {id: 'a', now: 60, start: 0, end: 60, service: {host: {}, models}, model: {rows: [], draft: []}};
   const render = monitor({view}, key => english[key]);
   const modelRow = () => contents(contents(render()).find(n => n?.className === 'rd-model'));
   const chevrons = () => modelRow().filter(n => n?.tag === ui.IconChevronDownOutlineRegular);
   assert.equal(chevrons().length, 0);
+  models.push({id: 'a', state: 'resident'});
+  assert.equal(chevrons().length, 0, 'duplicate ids are not distinct choices');
   models.push({id: 'b', state: 'resident'});
-  assert.equal(modelRow().filter(n => n?.tag === 'select').length, 1);
-  assert.deepEqual(chevrons().map(n => n.size), [16]);
+  assert.equal(modelRow().filter(n => n?.tag === ui.Menu).length, 1);
+  assert.deepEqual(chevrons().map(n => [n.size, n['aria-hidden']]), [[16, true]]);
 });
 
-test('the model select tracks resident choices and selection without relabelling stale readings', () => {
+test('the model menu tracks resident choices and selection without relabelling stale readings', () => {
   const models = [{id: 'a', state: 'resident', pinned: true}, {id: 'b', state: 'resident'}, {id: 'c', state: 'cold'}];
   const view = {id: 'a', now: 60, start: 0, end: 60, service: {host: {}, models}, model: {rows: [], draft: []}};
   const display = {view};
   const render = monitor(display, key => english[key]);
-  const select = () => contents(render()).find(n => n?.tag === 'select');
-  const options = () => select().children.map(n => [n.tag, n.value, ...n.children]);
-  assert.equal(select()?.value, 'a');
-  assert.equal(select()['aria-label'], english.model);
-  assert.deepEqual(options(), [['option', 'a', 'a'], ['option', 'b', 'b']]);
+  const label = () => picker(render).trigger['aria-label'];
+  const options = () => openPicker(render).map(row => {
+    assert.equal(row.tag, ui.Button);
+    assert.equal(row.type, 'button');
+    assert.equal(row.tabIndex, -1);
+    assert.equal(row.variant, 'ghost');
+    return [contents(row).find(n => typeof n === 'string'), row['aria-checked']];
+  });
+  assert.equal(label(), `${english.model}: a`);
+  assert.deepEqual(options(), [['a', true], ['b', false]]);
+  const checks = contents(render()).filter(n => n?.tag === ui.IconCheckOutlineRegular);
+  assert.deepEqual(checks.map(n => n.size), [14]);
   models[1] = {id: 'd', state: 'resident'};
-  assert.deepEqual(options(), [['option', 'a', 'a'], ['option', 'd', 'd']]);
-  assert.equal(select().value, 'a');
+  assert.deepEqual(options(), [['a', true], ['d', false]]);
+  assert.equal(label(), `${english.model}: a`);
   models.push({id: 'b', state: 'resident'});
-  assert.deepEqual(select().children.map(n => n.value), ['a', 'd', 'b']);
-  select().onChange({target: {value: 'b'}});
+  assert.deepEqual(options(), [['a', true], ['d', false], ['b', false]]);
+  picker(render).rows[2].onClick();
   display.switching = display.loading = display.showLoading = true;
-  assert.equal(select().value, 'b');
+  assert.equal(label(), `${english.model}: b`);
   const nodes = contents(render());
-  assert.ok(nodes.some(n => n?.tag === ui.Tooltip && n.label === 'b' && n.children[0].tag === 'select'));
+  assert.ok(nodes.some(n => n?.tag === ui.Tooltip && n.label === 'b' && n.children[0].tag === ui.Button));
   assert.ok(nodes.some(n => n?.className?.includes('rd-pending-model')));
   assert.ok(!nodes.some(n => n?.tag === ui.Tag && n.children.includes(english.pinned)));
 });
@@ -328,7 +460,9 @@ test('a locale change refreshes the same dashboard, including memoized charts an
   assert.ok(nodes.some(n => n?.tag === ui.StateDot && n.state === 'done'));
   for (const key of ['resident', 'pinned']) assert.ok(nodes.some(n => n?.tag === ui.Tag && n.children.includes(lang.t(key))));
   assert.ok(nodes.some(n => n?.['aria-label'] === '时间范围'));
-  assert.ok(nodes.some(n => n?.['aria-label'] === '模型'));
+  assert.ok(nodes.some(n => n?.['aria-label'] === '模型: demo/model'));
+  openPicker(render);
+  assert.ok(contents(render()).some(n => n?.role === 'group' && n['aria-label'] === '模型'));
   assert.ok(nodes.some(n => n?.role === 'img' && /解码.*25 tok\/s.*方向键/.test(n['aria-label'])));
   assert.ok(nodes.some(n => n?.role === 'region' && n['aria-label'] === '投机解码'));
   for (const s of ['Decode', 'Avg', 'Now', '−2m30s', 'N/A', 'No current requests']) assert.ok(!nodes.includes(s), s);

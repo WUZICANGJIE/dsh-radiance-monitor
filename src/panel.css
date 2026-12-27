@@ -5,7 +5,7 @@
 .rd24-connection:lang(zh) {--rd-action: 104px}
 .rd24-fields, .rd24-key {display: grid; align-items: end; column-gap: 12px}
 .rd24-fields {
-  grid-template-columns: minmax(0, 1fr) repeat(2, var(--rd-action)); row-gap: 16px;
+  grid-template-columns: minmax(0, 1fr) repeat(2, var(--rd-action)); row-gap: 24px;
   color: var(--dsw-alias-label-primary);
 }
 .rd24-connection label {display: grid; min-width: 0; gap: 6px; font-size: 13px; line-height: 20px; font-weight: 500}
@@ -18,7 +18,7 @@
 .rd24-connection .rd24-input:not(:focus-within):has([aria-invalid=true]) {border-color: var(--dsw-alias-state-warn-primary)}
 .rd24-connection .rd24-save {font-size: 13px; white-space: nowrap; text-align: center}
 .rd24-key {
-  margin-top: 16px; grid-template-columns: minmax(0, 1fr) var(--rd-action);
+  margin-top: 24px; grid-template-columns: minmax(0, 1fr) var(--rd-action);
   row-gap: 6px; font-size: 13px; line-height: 18px;
 }
 .rd24-key .rd24-save {
@@ -34,7 +34,7 @@
   .rd24-fields, .rd24-key {grid-template-columns: minmax(0, 1fr)}
   .rd24-save {justify-self: end; width: min(100%, var(--rd-action))}
 }
-.rd24-sync {grid-column: 1 / -1; padding-block: 14px; border-block: 1px solid var(--dsw-alias-border-l1)}
+.rd24-sync {grid-column: 1 / -1}
 .rd24-sync label {grid-template-columns: 1fr auto; align-items: center; line-height: 18px}
 .rd24-sync > div {margin-top: 4px; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 20px}
 .rd24-connection [role=alert] {grid-column: 1 / -1; color: var(--dsw-alias-state-warn-primary); font-size: 13px}
@@ -98,25 +98,27 @@
 .dsh-radiance-monitor .rd-toolbar {display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 16px; padding-bottom: 12px}
 .dsh-radiance-monitor .rd-title-block {min-width: 0; min-height: 52px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px}
 .dsh-radiance-monitor .rd-model {height: 34px; gap: 8px}
-.dsh-radiance-monitor .rd-model :is(h2,select) {
-  min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+.dsh-radiance-monitor .rd-model :is(h2,.rd-model-trigger) {
+  min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 14px; line-height: 22px; font-weight: 500;
 }
-.dsh-radiance-monitor .rd-model-picker {position: relative; display: flex; min-width: 0; height: 100%}
-.dsh-radiance-monitor .rd-model-arrow {
-  position: absolute; inset-inline-end: 9px; align-self: center; pointer-events: none; color: var(--rd-muted);
-}
-.dsh-radiance-monitor .rd-model select {
-  appearance: none; height: 100%; padding: 0 32px 0 11px;
+.dsh-radiance-monitor .rd-model-picker {display: flex; min-width: 0; height: 100%}
+.dsh-radiance-monitor .rd-model-trigger {
+  height: 34px; padding-inline: 11px 8px; gap: 8px; box-shadow: none;
   border: 1px solid var(--rd-line); border-radius: var(--dsw-radius-lg, 16px);
-  font-family: inherit; color: var(--rd-ink); background: var(--rd-surface); cursor: pointer;
+  color: var(--rd-ink); background: var(--rd-surface);
 }
-@media (forced-colors: active) {
-  .dsh-radiance-monitor .rd-model select {appearance: auto; padding-inline-end: 0}
-  .dsh-radiance-monitor .rd-model-arrow {display: none}
+.dsh-radiance-monitor .rd-model-trigger svg {flex: none; pointer-events: none; color: var(--rd-muted)}
+.dsh-radiance-monitor .rd-model-trigger:focus-visible {outline: 2px solid var(--rd-accent); outline-offset: 2px}
+.rd24-model-options {min-width: min(180px, 75vw)}
+.rd24-model-options button {
+  width: 100%; height: 34px; padding-inline: 10px; gap: 8px; justify-content: space-between; text-align: start;
 }
-.dsh-radiance-monitor .rd-model select:focus-visible {outline: 2px solid var(--rd-accent); outline-offset: 2px}
-.dsh-radiance-monitor .rd-model option {color: var(--rd-ink); background: var(--rd-surface)}
+.rd24-model-options button:focus-visible {outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px}
+.rd24-model-options svg {flex: none; pointer-events: none}
+.dsh-radiance-monitor .rd-model-label, .rd24-model-options .rd-model-label {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .dsh-radiance-monitor .rd-sub {gap: 12px}
 .dsh-radiance-monitor .rd-sub span:first-child {flex: 0 1 21ch}
 .dsh-radiance-monitor .rd-range {display: flex; align-items: center; gap: 8px; max-width: 100%}
