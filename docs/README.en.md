@@ -4,7 +4,7 @@
 
 Check Radiance throughput, queued requests, KV cache and GPU usage in the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) sidebar. Opening the dashboard never loads a model.
 
-![Radiance dashboard showing throughput, requests and GPU metrics under simulated load](images/overview.png)
+![Radiance dashboard showing throughput, requests and GPU metrics under simulated load](images/overview.en.png)
 
 ## Install
 
@@ -18,12 +18,12 @@ Restart DSH and reload the page.
 
 ## Get started
 
-1. Open **Plugins → Radiance monitor**, enter the server’s private IPv4 address and port, then click **Save**.
-2. Open **Radiance** in the sidebar and select a model and time range. The dashboard is in English.
+1. Open **Plugins → Radiance monitor**, fill in **IP address** (private IPv4) and **Port**, then click **Save**.
+2. Open **Radiance** in the sidebar and select a model and time range. Both settings and the dashboard follow the DSH interface language (Simplified Chinese or English).
 
 ## Optional model sync
 
-Leave sync off if you only want to monitor the server. If you enable **Auto Sync Models** and save, DSH checks the catalog at startup, when the connection changes and every 30 seconds thereafter, even with the dashboard closed.
+Leave sync off if you only want to monitor the server. If you enable **Auto Sync Models** and click **Save**, DSH checks the catalog at startup, when the connection changes and every 30 seconds thereafter, even with the dashboard closed.
 
 Sync uses model types, capabilities and names to skip dedicated models such as speech recognizers, speech synthesizers, embedding models, rerankers and image generators. They still appear on the dashboard. Chat models that accept images or audio remain selectable.
 

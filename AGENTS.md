@@ -13,7 +13,7 @@ Monitor Radiance from DSH Web. Dashboard reads must never load a model, create a
 ## Changes and documentation
 
 - Reproduce bugs first and cover the failing behavior. Prefer public host APIs and capability checks over version pins, DOM assumptions, new dependencies or speculative abstractions. Fail closed on uncertain permissions.
-- Use DSH controls and theme tokens. Update Chinese and English UI copy together wherever both are supported. Keep the dashboard itself in English. Verify changed controls in a browser in light and dark themes, not just in DOM mocks.
+- Use DSH controls and theme tokens. Keep the settings page and dashboard in sync with the DSH interface language. Update Simplified Chinese and English copy together, including chart labels, accessible names and status messages. Verify changed controls in a browser in light and dark themes, not just in DOM mocks.
 - Keep [Chinese](README.md) and [English](docs/README.en.md) aligned and linked. Write for first use; keep license, attribution and data-sharing notices. Keep the English file under `docs/` to avoid npm auto-packing a second root README. Refresh `docs/images/overview.png` from the real UI with sample data after material visual changes.
 - Use synthetic credentials and local fixtures. No real accounts, billed calls or telemetry by default. Only log sanitized failure categories, never content, IDs, raw errors or credentials.
 

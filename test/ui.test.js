@@ -2,14 +2,43 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {PACKAGE, descriptor, monitorOrigin, parseAddress} from '../src/contract.js';
+import {PACKAGE, RANGES, descriptor, monitorOrigin, parseAddress} from '../src/contract.js';
 import english from '../src/english.json' with {type: 'json'};
 import * as graphs from '../src/plot.js';
+import {requestRows} from '../src/history.js';
 
 // DSH supplies React at runtime. Exercise the actual settings component and its
 // handlers without a browser, an installed plugin or a live settings service.
 const Switch = Symbol('DSH Switch');
-function settings(source, save) {
+// Use the dictionaries the built module actually registers. Like DSH, keep
+// the bound translator stable when the slot re-renders in another language.
+async function locale() {
+  let factory, labels, language = 'en';
+  const window = {__ModuleLoader__: {load(module) { factory = module.factory; }}};
+  runInNewContext(readFileSync(new URL('../dist/client.js', import.meta.url), 'utf8'), {window});
+  await factory(() => ({})).apply({
+    effect: fn => fn(), inject() {}, remote: {async $mount() {}},
+    locale: {register(namespace, dictionaries) {
+      assert.equal(namespace, PACKAGE + ':radiance');
+      labels = dictionaries;
+      assert.deepEqual(Object.keys(labels.zh).sort(), Object.keys(labels.en).sort());
+      for (const [key, text] of Object.entries(labels.en)) {
+        assert.ok(labels.zh[key].trim(), key);
+        assert.deepEqual(labels.zh[key].match(/\{\w+\}/g)?.sort(), text.match(/\{\w+\}/g)?.sort(), key);
+      }
+    }},
+  });
+  return {
+    select(id) { language = id; },
+    t(key, params) {
+      const text = labels[language]?.[key] ?? labels.en[key];
+      assert.ok(text, `missing label: ${key}`);
+      return text.replace(/\{(\w+)\}/g, (_, name) => params[name]);
+    },
+  };
+}
+
+function settings(source, save, t = key => english[key]) {
   const state = [];
   let cursor, Settings;
   const React = {
@@ -27,25 +56,57 @@ function settings(source, save) {
     PACKAGE, descriptor, monitorOrigin, parseAddress, mountMonitor() {},
     registerSettings(ctx, pkg, panel, component) { Settings = component; },
   });
-  createPlugin(React, '', english, Switch).apply({effect() {}});
+  createPlugin(React, '', {en: english}, Switch).apply({effect() {}});
   return () => {
     cursor = 0;
     const form = Settings({view: 'page', useRadianceConfig: select => select(source),
-      useRemoteAccess: () => true, save, t: key => english[key]});
-    const nodes = [];
-    function visit(node) {
-      nodes.push(node);
-      node?.children?.forEach(visit);
-    }
-    visit(form);
+      useRemoteAccess: () => true, save, t});
+    const nodes = contents(form);
+    if (form.role === 'status') return {nodes, form};
     const inputs = nodes.filter(n => n?.tag === 'input');
     const toggles = nodes.filter(n => n?.tag === Switch);
     assert.equal(toggles.length, 1, 'use the host Switch');
     assert.deepEqual(inputs.map(n => n.type), ['text', 'text']);
-    return {nodes, ip: inputs[0], port: inputs[1], toggle: toggles[0], button: nodes.find(n => n?.type === 'submit'),
+    return {nodes, form, ip: inputs[0], port: inputs[1], toggle: toggles[0], button: nodes.find(n => n?.type === 'submit'),
       submit: () => form.onSubmit({preventDefault() {}})};
   };
 }
+
+test('settings follow DSH while preserving a draft, validation, and pending Save feedback', async () => {
+  const lang = await locale();
+  const source = {status: 'ready', writable: true, revision: 2, value: {ipAddress: '', port: 8080}};
+  const render = settings(source, async () => 'saved', lang.t);
+  assert.equal(render().toggle.label, 'Auto Sync Models');
+  render().ip.onChange({target: {value: '127.0.0.1'}});
+  await render().submit();
+  assert.ok(render().nodes.includes(english.invalidIp));
+  lang.select('zh');
+  const {form, ip, nodes, toggle} = render();
+  assert.equal(toggle.label, '自动同步模型');
+  assert.equal(form.lang, 'zh-CN');
+  assert.equal(ip.value, '127.0.0.1');
+  for (const label of ['IP 地址', '端口', '保存', '请输入私网 IPv4 地址。']) assert.ok(nodes.includes(label), label);
+  assert.match(nodes.find(n => n?.id === toggle.describedBy).children[0], /替换.*radiance.*移除/);
+  ip.onChange({target: {value: '10.1.2.3'}});
+  render().port.onChange({target: {value: '0'}});
+  await render().submit();
+  assert.match(render().nodes.find(n => n?.role === 'alert').children[0], /端口.*1.*65535/);
+  render().port.onChange({target: {value: '8081'}});
+  const saving = render().submit();
+  assert.ok(render().nodes.includes('正在保存…'));
+  lang.select('en');
+  assert.ok(render().nodes.includes('Saving…'));
+  await saving;
+  lang.select('zh');
+  assert.ok(render().nodes.includes('已保存'));
+  source.writable = false;
+  assert.ok(render().nodes.includes('只读'));
+  source.status = 'unavailable';
+  assert.match(render().form.children[0], /重启 DSH/);
+  lang.select('fr');
+  assert.equal(render().form.lang, 'en');
+  assert.ok(render().nodes.includes(english.settingsUnavailable));
+});
 
 test('legacy settings default off and a switch-only edit uses the existing Save action', async () => {
   const source = {status: 'ready', writable: true, revision: 7, value: {ipAddress: '10.1.2.3', port: 8081}};
@@ -100,24 +161,120 @@ test('sync requires a valid private address, a valid port and write access', asy
 });
 
 function renderMonitor(view, components) {
+  return monitor({view}, key => english[key], components)();
+}
+
+function monitor(display, translate, components) {
   const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
   let Monitor;
   const createPlugin = runInNewContext(client + '\ncreatePlugin', {
-    ...graphs, PACKAGE, descriptor, monitorOrigin, RANGES: [300], registerSettings() {},
-    mountMonitor(ctx, pkg, desc, mount) { mount({locale: {bind: () => key => english[key]}}); },
+    ...graphs, PACKAGE, descriptor, monitorOrigin, RANGES, requestRows, registerSettings() {},
+    mountMonitor(ctx, pkg, desc, mount) { mount({locale: {bind: () => translate}}); },
     registerPanel(ctx, panel, t, icon, components) { Monitor = components(ctx, t); },
-    panelDisplay: () => ({view, displayedRange: 300}),
+    panelDisplay: () => ({displayedRange: 300, ...display}),
   });
+  // Preserve chart memo entries when only the locale (not the data) changes.
+  const memo = [];
+  let cursor;
   const React = {
-    useState: value => [value, () => {}], useEffect() {}, useMemo: make => make(),
+    useState: value => [value, () => {}], useEffect() {}, useId: () => `id-${cursor++}`,
+    useMemo(make, deps) {
+      const i = cursor++;
+      if (!memo[i] || deps.some((dep, j) => !Object.is(dep, memo[i].deps[j]))) memo[i] = {deps, value: make()};
+      return memo[i].value;
+    },
     createElement(tag, props, ...children) {
-      if (typeof tag === 'function' && components.includes(tag.name)) return tag({...props, children});
+      if (typeof tag === 'function' && (!components || components.includes(tag.name))) return tag({...props, children});
       return {tag, ...props, children};
     },
   };
-  createPlugin(React, '', english, Switch).apply({effect() {}});
-  return Monitor({usePanelInfo: () => true, useMonitorIp: () => '192.168.1.1', useMonitorPort: () => 8080});
+  createPlugin(React, '', {en: english}, Switch).apply({effect() {}});
+  return (ip = '192.168.1.1') => {
+    cursor = 0;
+    return Monitor({usePanelInfo: () => true, useMonitorIp: () => ip, useMonitorPort: () => 8080});
+  };
 }
+
+function contents(tree) {
+  const nodes = [];
+  function visit(node) {
+    nodes.push(node);
+    node?.children?.flat(Infinity).forEach(visit);
+  }
+  visit(tree);
+  return nodes;
+}
+
+test('a locale change refreshes the same dashboard, including memoized charts and accessible labels', async () => {
+  const lang = await locale();
+  const view = {id: 'demo/model', now: 300, start: 0, end: 300,
+    service: {uptime: 93780, host: {}, cards: [{card: 0, name: 'GPU-A', temp_c: 55, power_w: 40}],
+      models: [{id: 'demo/model', state: 'resident', pinned: true}, {id: 'second', state: 'resident'}]},
+    model: {rows: [[299, 25, null]], decode_tps: 25, draft: [{accepted: 1, reached: 2, rate: .5}], requests: [], recent: []}};
+  const render = monitor({view}, lang.t);
+  const before = contents(render());
+  for (const s of ['Decode', 'Avg', 'Now', '−2m30s', 'N/A', 'No current requests']) assert.ok(before.includes(s), s);
+  lang.select('zh');
+  const tree = render();
+  assert.equal(tree.lang, 'zh-CN');
+  const nodes = contents(tree);
+  for (const s of ['解码', '预填充', '平均', '峰值', '现在', '−2分30秒', '1天 2时 3分', '5 分钟', '1 小时', '暂无数据',
+    'GPU 与内存', '请求与缓存', '模型状态', '投机解码', '位置', '接受 / 到达', '完成时间', '状态', '暂无请求',
+    '此时间段内没有采样数据', 'demo/model', 'GPU-A', 'tok/s', '°C', 'W']) assert.ok(nodes.includes(s), s);
+  assert.ok(nodes.some(n => n?.title?.startsWith('上次更新 ')));
+  assert.ok(nodes.some(n => n?.title === '返回对话' && n['aria-label'] === n.title));
+  assert.ok(nodes.some(n => n?.title === '打开仪表盘' && n['aria-label'] === n.title));
+  assert.ok(nodes.some(n => n?.['aria-label'] === '时间范围'));
+  assert.ok(nodes.some(n => n?.['aria-label'] === '模型'));
+  assert.ok(nodes.some(n => n?.role === 'img' && /解码.*25 tok\/s.*方向键/.test(n['aria-label'])));
+  assert.ok(nodes.some(n => n?.role === 'region' && n['aria-label'] === '投机解码'));
+  for (const s of ['Decode', 'Avg', 'Now', '−2m30s', 'N/A', 'No current requests']) assert.ok(!nodes.includes(s), s);
+  lang.select('en');
+  assert.ok(contents(render()).includes('−2m30s'));
+});
+
+test('translate runtime states, not model names, request IDs or unknown server codes', async () => {
+  const lang = await locale();
+  const states = ['resident', 'parked', 'cold', 'loading', 'closing', 'waiting', 'failed', 'partial', 'new-code', null];
+  const models = states.map((state, i) => ({id: `lab/${i}`, state, pinned: i === 0}));
+  const requests = ['waiting', 'queued', 'running', 'decode', 'prefill', null].map((state, i) => ({id: String(i), state}));
+  const view = {id: 'lab/0', now: 300, start: 0, end: 300, service: {host: {}, models},
+    model: {rows: [], requests, draft: []}};
+  const render = monitor({view}, lang.t);
+  function cells() {
+    return contents(render()).filter(n => n?.tag === 'td').map(cell => cell.children[0]);
+  }
+  lang.select('zh');
+  const translated = cells();
+  for (const s of ['常驻', '已停放', '未加载', '加载中', '关闭中', '等待中', '失败', '部分加载', 'new-code', '暂无数据',
+    '排队中', '运行中', '解码', '预填充', 'lab/0', '#3']) assert.ok(translated.includes(s), s);
+  assert.ok(contents(render()).includes(' · 已固定'));
+  lang.select('en');
+  const original = cells();
+  for (const s of [...states.slice(0, -1), 'queued', 'running', 'prefill', 'decode', 'N/A']) assert.ok(original.includes(s), s);
+});
+
+test('empty, loading and retry states follow DSH, including the last good time range', async () => {
+  const lang = await locale();
+  const display = {showLoading: true};
+  const render = monitor(display, lang.t);
+  lang.select('zh');
+  assert.ok(contents(render('')).includes('请在「插件 → Radiance 原生监控面板」中检查地址。'));
+  assert.ok(contents(render()).includes('正在连接 Radiance…'));
+  display.view = {now: 300, service: {host: {}, models: [], cards: []}};
+  display.displayedRange = 60;
+  assert.ok(contents(render()).includes('正在加载 5 分钟…'));
+  display.showLoading = false;
+  display.partial = true;
+  display.failure = 'timeout';
+  const nodes = contents(render());
+  assert.ok(nodes.includes('没有常驻模型'));
+  assert.ok(nodes.includes('未上报 GPU 信息'));
+  assert.ok(nodes.some(n => n?.['aria-pressed'] && n.children[0] === '1 分钟'));
+  assert.equal(nodes.find(n => n?.role === 'status').children[0], '5 分钟 · 模型历史数据：Radiance 响应超时。每 2 秒重试一次。');
+  lang.select('en');
+  assert.ok(contents(render()).includes('5m · Model history: Radiance took too long to respond. Retrying every 2s.'));
+});
 
 test('model sparklines share one history scan but keep independent scales and gaps', () => {
   const rows = [[0, 0, 0, 1, 3, 10, .1, null, 1], [1, 0, 0, null, 4, 5, .2, .6, 2], [2, 0, 0, 2, 4, 15, .8, .9, 0]];
@@ -128,12 +285,7 @@ test('model sparklines share one history scan but keep independent scales and ga
   }});
   const view = {id: 'test', start: 0, end: 300, service: {}, model: {draft: [], rows: tracked, kv_bytes_total: 20}};
   const tree = renderMonitor(view, ['Dashboard', 'Workload', 'Speculation', 'Card', 'Stat', 'Meter', 'Spark']);
-  const paths = [];
-  function visit(node) {
-    if (node?.className === 'rd-spark') paths.push(node.children[0].d);
-    node?.children?.flat().forEach(visit);
-  }
-  visit(tree);
+  const paths = contents(tree).filter(n => n?.className === 'rd-spark').map(n => n.children[0].d);
   assert.deepEqual(paths, [0, 0, 20, 1, 1, 0].map((max, i) => graphs.plot(rows, i + 3, 0, 300, 60, max).line));
   assert.equal(scans, 1);
 });

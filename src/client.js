@@ -1,6 +1,5 @@
 // This source is assembled inside the ModuleLoader factory by build.mjs.
-// The dashboard is intentionally English in all DSH locales.
-function createPlugin(React, css, english, Switch) {
+function createPlugin(React, css, labels, Switch) {
   const h = React.createElement;
   const {useState, useMemo, useEffect, useId} = React;
   const panel = PACKAGE + ':radiance';
@@ -8,7 +7,8 @@ function createPlugin(React, css, english, Switch) {
   const time = n => stamp.format(new Date(n * 1000));
   const decimals = new Intl.NumberFormat('en-US', {maximumFractionDigits: 1});
   const tenths = new Intl.NumberFormat('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1});
-  const small = new Intl.NumberFormat('en-US', {notation: 'compact', maximumFractionDigits: 1});
+  const compact = locale => new Intl.NumberFormat(locale, {notation: 'compact', maximumFractionDigits: 1});
+  const small = {en: compact('en-US'), 'zh-CN': compact('zh-CN')};
   const binary = 1024 ** 3;
   const valid = Number.isFinite;
   const wrap = (className, ...children) => h('div', {className}, ...children);
@@ -29,7 +29,7 @@ function createPlugin(React, css, english, Switch) {
     const alertId = useId();
     const syncHintId = useId();
     if (view !== 'page' || !allowed) return null;
-    if (source.status === 'unavailable') return h('div', {lang: 'en', role: 'status'}, t('settingsUnavailable'));
+    if (source.status === 'unavailable') return h('div', {lang: t('lang'), role: 'status'}, t('settingsUnavailable'));
     const ready = source.status === 'ready' && source.value != null;
     const busy = feedback === 'saving';
     const locked = !ready || !source.writable || busy;
@@ -60,7 +60,7 @@ function createPlugin(React, css, english, Switch) {
         setFeedback(result);
       } finally { submitting.current = false; }
     }
-    return h('form', {className: 'rd24-connection', lang: 'en', onSubmit: submit},
+    return h('form', {className: 'rd24-connection', lang: t('lang'), onSubmit: submit},
       h('style', null, css),
       wrap('rd24-fields', field('ipAddress', 'invalidIp'), field('port', 'invalidPort'),
         h('button', {type: 'submit', disabled: locked || !changed, 'aria-live': 'polite'},
@@ -76,15 +76,14 @@ function createPlugin(React, css, english, Switch) {
   }
 
   function components(ctx, t, lifetime, leave) {
-    const na = t('na');
-    const num = (n, suffix = '') => valid(n) ? decimals.format(n) + suffix : na;
-    const metric = n => valid(n) ? tenths.format(n) : na;
-    const percent = n => valid(n) ? metric(n * 100) + '%' : na;
+    const num = (n, suffix = '') => valid(n) ? decimals.format(n) + suffix : t('na');
+    const metric = n => valid(n) ? tenths.format(n) : t('na');
+    const percent = n => valid(n) ? metric(n * 100) + '%' : t('na');
     const frac = (a, b) => valid(a) && valid(b) && b > 0 ? a / b : null;
     const units = (a, b) => `${metric(valid(a) ? a / binary : null)} / ${metric(valid(b) ? b / binary : null)} ${t('gib')}`;
-    const clock = n => valid(n) ? time(n) : na;
+    const clock = n => valid(n) ? time(n) : t('na');
     function duration(value) {
-      if (!valid(value)) return na;
+      if (!valid(value)) return t('na');
       const day = Math.floor(value / 86400), hour = Math.floor(value / 3600) % 24;
       const min = Math.floor(value / 60) % 60;
       if (day) return `${day}${t('days')} ${hour}${t('hours')} ${min}${t('minutes')}`;
@@ -105,12 +104,14 @@ function createPlugin(React, css, english, Switch) {
     }
     function Stat({title, value, trend, unit}) {
       return wrap('rd-stat', span('rd-muted', t(title)), wrap('rd-stat-line', h('strong', {title: value}, value),
-        unit && span('rd-muted', value === na ? '' : unit),
+        unit && span('rd-muted', value === t('na') ? '' : unit),
         trend != null && h(Spark, {line: trend})));
     }
 
-    const rate = n => n >= 1000000 ? small.format(n) : metric(n);
     function Chart({view, name, column, current, stale}) {
+      // DSH re-renders the slot on locale changes but keeps its bound t stable.
+      const lang = t('lang');
+      const rate = n => n >= 1000000 ? small[lang].format(n) : metric(n);
       const {start, end} = view;
       const rows = view.model?.rows ?? [];
       const graph = useMemo(() => plot(rows, column, start, end, 360), [rows, column, start, end]);
@@ -133,7 +134,7 @@ function createPlugin(React, css, english, Switch) {
       };
       // Cursor updates only change the readout and crosshair, not the SVG or axes.
       const {summary, yAxis, svg, xAxis} = useMemo(() => {
-        const label = n => n >= 1000 ? small.format(n) : num(n);
+        const label = n => n >= 1000 ? small[lang].format(n) : num(n);
         const ago = seconds => '−' + (seconds >= 60 ? Math.floor(seconds / 60) + t('minutes') : '') +
           (seconds % 60 ? seconds % 60 + t('seconds') : '');
         const windowSeconds = Math.round(end - start);
@@ -153,7 +154,7 @@ function createPlugin(React, css, english, Switch) {
             h('span', {title: time((start + end) / 2)}, stale ? time((start + end) / 2) : ago(windowSeconds / 2)),
             h('span', {title: time(end)}, stale ? time(end) : t('now'))),
         };
-      }, [graph, paint, start, end, stale]);
+      }, [graph, paint, start, end, stale, lang]);
       return h('section', {className: 'rd-card rd-chart rd-' + name},
         wrap('rd-pair', h('h3', null, span('rd-dot'), t(name)),
           span('rd-readout', readout)),
@@ -162,7 +163,8 @@ function createPlugin(React, css, english, Switch) {
         wrap('rd-graph', yAxis,
           h('div', {className: 'rd-plot', tabIndex: graph.line ? 0 : undefined, onPointerMove: graph.line ? onMove : undefined,
             onPointerLeave: endPointer, onPointerCancel: endPointer, onBlur: () => setCursor(null), onKeyDown: graph.line ? onKey : undefined,
-            role: 'img', 'aria-label': `${t(name)}: ${num(speed)} ${t('speed')}. ${readout ?? t(graph.line ? 'inspect' : 'noHistory')}`},
+            role: 'img', 'aria-label': t('chartLabel', {name: t(name), value: num(speed), unit: t('speed'),
+              hint: readout ?? t(graph.line ? 'inspect' : 'noHistory')})},
             svg,
             !graph.line && span('rd-nopoints', t('noHistory')),
             pos !== null && h('div', {className: 'rd-cross', style: {left: pos + '%'}},
@@ -175,10 +177,10 @@ function createPlugin(React, css, english, Switch) {
       const trends = useMemo(() => cards?.length
         ? sparklines(view.service.rows ?? [], 1, view.start, view.end, cards.map(() => 1)) : [], [view]);
       return h(Card, {title: 'hardware'},
-        !cards ? span('rd-muted', na) : !cards.length ? span('rd-muted', t('noGpu')) : cards.map((c, i) => {
+        !cards ? span('rd-muted', t('na')) : !cards.length ? span('rd-muted', t('noGpu')) : cards.map((c, i) => {
           const used = valid(c.free_bytes) && valid(c.vram_bytes) && c.free_bytes <= c.vram_bytes ? c.vram_bytes - c.free_bytes : null;
           return h('div', {className: 'rd-gpu', key: i},
-            wrap('rd-device', span('rd-chip', t('gpu'), ' ', num(c.card)), h('b', null, c.name ?? na)),
+            wrap('rd-device', span('rd-chip', t('gpu'), ' ', num(c.card)), h('b', null, c.name ?? t('na'))),
             wrap('rd-stats',
               h(Stat, {title: 'busy', value: percent(c.busy), trend: trends[i]}),
               h(Stat, {title: 'temperature', value: metric(c.temp_c), unit: '°C'}),
@@ -217,6 +219,13 @@ function createPlugin(React, css, english, Switch) {
               h('td', null, wrap('rd-rate', wrap('rd-track', valid(p.rate) && h('div', {style: {width: Math.min(p.rate * 100, 100) + '%'}})), percent(p.rate)))))))) : null);
     }
 
+    function stateLabel(state) {
+      if (state == null) return t('na');
+      // Preserve new server codes verbatim, never look them up as arbitrary UI keys.
+      const key = 'status.' + state;
+      return Object.hasOwn(labels.en, key) ? t(key) : state;
+    }
+
     function Requests({view}) {
       const {active, completed} = requestRows(view.model);
       function table(label, rows, current) {
@@ -226,20 +235,20 @@ function createPlugin(React, css, english, Switch) {
             h('table', null,
               h('thead', null, h('tr', null, ...['request', current ? 'state' : 'finishedAt', 'speed'].map(k => h('th', {key: k}, t(k))))),
               h('tbody', {tabIndex: rows.length > (current ? 2 : 3) ? 0 : undefined}, !rows.length ? h('tr', null, h('td', {colSpan: 3, className: 'rd-muted'},
-                missing ? na : t(current ? 'noRequests' : 'noRecent'))) : rows.map((r, i) => h('tr', {key: `${r.id ?? i}:${r.at ?? ''}`},
-                h('td', {title: r.id ?? undefined}, r.id === null ? na : '#' + r.id),
-                h('td', null, current ? r.state ?? na : clock(r.at)), h('td', null, h('b', null, metric(r.tps)))))))));
+                missing ? t('na') : t(current ? 'noRequests' : 'noRecent'))) : rows.map((r, i) => h('tr', {key: `${r.id ?? i}:${r.at ?? ''}`},
+                h('td', {title: r.id ?? undefined}, r.id === null ? t('na') : '#' + r.id),
+                h('td', null, current ? stateLabel(r.state) : clock(r.at)), h('td', null, h('b', null, metric(r.tps)))))))));
       }
       return h(Card, {title: 'requests'}, table('active', active, true), table('finished', completed, false));
     }
 
     function Models({models}) {
       return h(Card, {title: 'models'},
-        !models?.length ? span('rd-muted', !models ? na : t('noModel')) :
+        !models?.length ? span('rd-muted', !models ? t('na') : t('noModel')) :
           h('div', {className: 'rd-models'}, h('table', null,
             h('thead', null, h('tr', null, ...['model', 'state', 'inFlight', 'waiting', 'limit'].map(k => h('th', {key: k}, t(k))))),
-            h('tbody', null, ...models.map((m, i) => h('tr', {key: i}, h('td', null, m.id ?? na),
-              h('td', null, m.state ?? na, m.pinned && ' · ' + t('pinned')),
+            h('tbody', null, ...models.map((m, i) => h('tr', {key: i}, h('td', null, m.id ?? t('na')),
+              h('td', null, stateLabel(m.state), m.pinned && ' · ' + t('pinned')),
               h('td', null, num(m.in_flight)), h('td', null, num(m.waiting)), h('td', null, num(m.max_num_seqs))))))));
     }
 
@@ -268,7 +277,7 @@ function createPlugin(React, css, english, Switch) {
       const stale = !!failure || showLoading;
       const target = t('range' + range);
       const prefix = range !== displayedRange ? target + ' · ' : '';
-      const message = failure ? prefix + (partial ? t('modelHistory') + ': ' : '') + t(failure) + ' ' + t('retry') : null;
+      const message = failure ? prefix + t(partial ? 'modelRetry' : 'retry', {error: t(failure)}) : null;
       const status = origin === null ? h('div', {className: 'rd-warning', role: 'status'}, t('checkAddress')) :
         failure ? h('details', {className: 'rd-warning',
         onKeyDown: e => {if (e.key === 'Escape') e.currentTarget.open = false;},
@@ -277,9 +286,9 @@ function createPlugin(React, css, english, Switch) {
           h('span', {role: 'status'}, message), pathIcon('M6 9l6 6 6-6')),
         h('div', {className: 'rd-detail', 'aria-hidden': true}, message)) :
         showLoading ? h('div', {className: 'rd-loading', role: 'status'}, h('progress', null),
-          view ? `${t('loading')} ${target}…` : t('connecting')) :
+          view ? t('loading', {range: target}) : t('connecting')) :
         wrap('rd-sub', span('', t('uptime'), ' ', duration(service.uptime)), view.id && span('', t('inFlight'), ' ', num(current?.in_flight)));
-      return h('div', {className: 'dsh-radiance-monitor', lang: 'en'}, h('style', null, css),
+      return h('div', {className: 'dsh-radiance-monitor', lang: t('lang')}, h('style', null, css),
         h('div', {className: 'rd-shell'},
           h('header', {className: 'rd-header'},
             wrap('rd-brand', h('button', {className: 'rd-back', type: 'button', onClick: leave, title: t('back'), 'aria-label': t('back')},
@@ -296,7 +305,7 @@ function createPlugin(React, css, english, Switch) {
                 view && wrap('rd-model',
                   choices.length > 1 ? h('select', {'aria-label': t('model'), value: switching ? model : view.id, onChange: e => setModel(e.target.value)},
                     ...choices.map(id => h('option', {key: id, value: id}, id))) :
-                    h('h2', {title: view.id ?? undefined}, view.id ?? (service.models ? t('noModel') : na)),
+                    h('h2', {title: view.id ?? undefined}, view.id ?? (service.models ? t('noModel') : t('na'))),
                   view.id && span('rd-badge', t('resident')), !switching && current?.pinned && span('rd-chip', t('pinned'))),
                 status),
               origin !== null && h('div', {role: 'group', 'aria-label': t('timeRange'), className: 'rd-range'},
@@ -324,7 +333,7 @@ function createPlugin(React, css, english, Switch) {
   return {
     inject: ['remote', 'typert', 'slots', 'layout', 'locale'],
     apply(ctx, config) {
-      ctx.effect(() => ctx.locale.register(panel, {en: english, zh: english}));
+      ctx.effect(() => ctx.locale.register(panel, labels));
       registerSettings(ctx, PACKAGE, panel, Settings);
       return mountMonitor(ctx, PACKAGE, descriptor, function radianceLiveMonitor(child) {
         registerPanel(child, panel, child.locale.bind(panel), Icon, components, config);
