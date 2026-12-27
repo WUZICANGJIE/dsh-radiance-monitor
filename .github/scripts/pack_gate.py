@@ -27,7 +27,7 @@ from pathlib import Path, PurePosixPath
 # derived from package.json "files": a manifest glob must not be able to add a
 # path to a release by accident.
 EXPECTED = {
-    "@wuzicangjie/dsh-radiance-monitor": {
+    "dsh-radiance-monitor": {
         "LICENSE",
         "README.md",
         "cordis.patch.yml",

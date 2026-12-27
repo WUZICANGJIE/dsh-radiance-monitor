@@ -8,10 +8,12 @@
 
 ## 安装
 
-需要 DSH 所有者权限。**密钥通过 HTTP 明文发送，请只连接可信网络中的服务器。** 如果装过本地版，请先停用，安装后重新填写地址。
+需要 DSH 所有者权限。**密钥通过 HTTP 明文发送，请只连接可信网络中的服务器。** 如果装过本地版，请先停用。
+
+从 `@wuzicangjie/dsh-radiance-monitor` 迁移时，先记下 IP、端口和同步开关状态，执行 `dsh plugin --profile web remove @wuzicangjie/dsh-radiance-monitor`，再安装下方的新包。不要同时启用两版。安装后重新填写 IP 和端口，核对服务器地址，按需恢复自动同步并保存。DSH 会保留已存密钥和原来的模型路由，无需重填密钥。
 
 ```sh
-dsh plugin --profile web add @wuzicangjie/dsh-radiance-monitor
+dsh plugin --profile web add dsh-radiance-monitor
 ```
 
 重启 DSH，刷新网页。
@@ -43,4 +45,4 @@ dsh plugin --profile web add @wuzicangjie/dsh-radiance-monitor
 
 ---
 
-[npm](https://www.npmjs.com/package/@wuzicangjie/dsh-radiance-monitor) · [MITNC-1.0 (MIT + NO CLAUDE)](https://github.com/WUZICANGJIE/dsh-radiance-monitor/blob/main/LICENSE)
+[npm](https://www.npmjs.com/package/dsh-radiance-monitor) · [MITNC-1.0 (MIT + NO CLAUDE)](https://github.com/WUZICANGJIE/dsh-radiance-monitor/blob/main/LICENSE)

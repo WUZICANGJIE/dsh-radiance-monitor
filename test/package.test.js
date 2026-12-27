@@ -9,7 +9,7 @@ import {PACKAGE, SERVICE} from '../dist/contract.js';
 test('public package, standalone lazy Client, safe exported icon and metadata', async () => {
   const read = file => readFile(file, 'utf8');
   const manifest = JSON.parse(await read('package.json'));
-  assert.equal(PACKAGE, '@wuzicangjie/dsh-radiance-monitor');
+  assert.equal(PACKAGE, 'dsh-radiance-monitor');
   assert.equal(SERVICE, 'radianceMonitor');
   assert.equal(manifest.name, PACKAGE);
   assert.ok(!manifest.private);

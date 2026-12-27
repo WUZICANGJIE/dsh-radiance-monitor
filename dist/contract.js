@@ -1,6 +1,6 @@
 // The two halves share a cancellable Typert namespace. No Session
 // binding or command/run events: a monitoring read must never enter a chat log.
-export const PACKAGE = '@wuzicangjie/dsh-radiance-monitor';
+export const PACKAGE = 'dsh-radiance-monitor';
 export const SERVICE = 'radianceMonitor';
 export const DEFAULT_IP = '';
 export const DEFAULT_PORT = 18089;

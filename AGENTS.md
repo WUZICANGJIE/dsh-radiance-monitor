@@ -28,4 +28,4 @@ Monitor Radiance from DSH Web. Dashboard reads must never load a model, create a
 - Preparing a runtime change for `main`? Bump `package.json` and `package-lock.json` together with `npm version patch --no-git-tag-version` for fixes, compatibility, tuning and small features. Do not follow DSH version numbers.
 - Discuss larger features, major refactors or breaking changes before choosing a larger version bump. No separate release for documentation, tests alone or compatibility checks that change no runtime behavior.
 - Never push, tag, publish or change a live installation without explicit approval. A stable `vX.Y.Z` tag on an approved `main` commit triggers npm Trusted Publishing.
-- Use the validation-only run of `.github/workflows/publish.yml` on `main` before tagging. Verify `@wuzicangjie/dsh-radiance-monitor` at the exact version and `latest` against the approved tarball. Retry registry reads, not publication.
+- Use the validation-only run of `.github/workflows/publish.yml` on `main` before tagging. Verify `dsh-radiance-monitor` at the exact version and `latest` against the approved tarball. Retry registry reads, not publication.

@@ -1,6 +1,6 @@
 [
   {"insert": [{
-    "id": "@wuzicangjie/dsh-radiance-monitor:radiance",
-    "name": "@wuzicangjie/dsh-radiance-monitor"
+    "id": "dsh-radiance-monitor:radiance",
+    "name": "dsh-radiance-monitor"
   }]}
 ]

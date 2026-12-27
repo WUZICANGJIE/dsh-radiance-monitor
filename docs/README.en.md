@@ -8,10 +8,12 @@ Check Radiance throughput, queued requests, KV cache and GPU usage in the [DeepS
 
 ## Install
 
-You need a DSH owner session. **The key travels over unencrypted HTTP to the address you specify. Use a trusted network only.** If you have a local copy installed, disable it first and enter the address again after installation.
+You need a DSH owner session. **The key travels over unencrypted HTTP to the address you specify. Use a trusted network only.** Disable any local copy first.
+
+Moving from `@wuzicangjie/dsh-radiance-monitor`? Note the IP address, port and sync setting. Run `dsh plugin --profile web remove @wuzicangjie/dsh-radiance-monitor` before installing the new package below. Do not enable both at once. After installation, re-enter the IP address and port, verify the server address, restore your sync preference and click **Save**. DSH keeps the existing model route and any saved API key. Leave the key field blank.
 
 ```sh
-dsh plugin --profile web add @wuzicangjie/dsh-radiance-monitor
+dsh plugin --profile web add dsh-radiance-monitor
 ```
 
 Restart DSH and reload the page.
@@ -43,4 +45,4 @@ The plugin manages only the native `radiance` entry in DSH’s pi-ai configurati
 
 ---
 
-[npm](https://www.npmjs.com/package/@wuzicangjie/dsh-radiance-monitor) · [MITNC-1.0 (MIT + NO CLAUDE)](https://github.com/WUZICANGJIE/dsh-radiance-monitor/blob/main/LICENSE)
+[npm](https://www.npmjs.com/package/dsh-radiance-monitor) · [MITNC-1.0 (MIT + NO CLAUDE)](https://github.com/WUZICANGJIE/dsh-radiance-monitor/blob/main/LICENSE)

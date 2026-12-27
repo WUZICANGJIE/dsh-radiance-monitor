@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE))
 
 import pack_gate  # noqa: E402
 
-PKG = "@wuzicangjie/dsh-radiance-monitor"
+PKG = "dsh-radiance-monitor"
 VERSION = "0.1.0"
 FILES = {
     "LICENSE": b"MIT License\n",
