@@ -551,6 +551,27 @@ test('model sparklines share one history scan but keep independent scales and ga
   assert.equal(scans, 1);
 });
 
+test('dashboard charts and sparklines share one model history scan', () => {
+  const rows = [
+    [0, 12, 40, 1, 3, 10, .1, null, 1],
+    [1, 24, null, null, 4, 5, .2, .6, 2],
+    [2, 18, 90, 2, 4, 15, .8, .9, 0],
+  ];
+  let scans = 0;
+  const tracked = new Proxy(rows, {get(target, key) {
+    if (key === '0') scans++;
+    return target[key];
+  }});
+  const view = {id: 'test', start: 0, end: 300, service: {}, model: {draft: [], rows: tracked, kv_bytes_total: 20}};
+  const tree = renderMonitor(view, ['Dashboard', 'Chart', 'Workload', 'Speculation', 'Card', 'Stat', 'Meter', 'Spark']);
+  const nodes = contents(tree);
+  const sparkPaths = nodes.filter(n => n?.className === 'rd-spark').map(n => n.children[0].d);
+  const chartLines = nodes.filter(n => n?.tag === 'path' && n.stroke === 'currentColor' && n.strokeWidth === 1.7).map(n => n.d);
+  assert.deepEqual(chartLines, [1, 2].map(col => graphs.plot(rows, col, 0, 300, 360).line));
+  assert.deepEqual(sparkPaths, [0, 0, 20, 1, 1, 0].map((max, i) => graphs.plot(rows, i + 3, 0, 300, 60, max).line));
+  assert.equal(scans, 1);
+});
+
 test('draft positions keep the header outside the focusable overflow body and retain every row', () => {
   const view = {id: 'test', service: {}, model: {draft: [], rows: []}};
   function find(node, tag) {

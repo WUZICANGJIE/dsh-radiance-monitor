@@ -45,13 +45,14 @@ export function canShareKey(rows, llm, origin) {
 export async function syncOnce(settings, origin, signal, load, llm, editor) {
   const doc = document(settings);
   if (!doc || doc.revision == null) throw new Error('provider unavailable');
+  if (doc.base?.providers?.radiance) throw new Error('inherited provider');
+  if (llm) ownsRoute(llm);
   const route = doc.value.providers?.radiance;
   const baseURL = origin + '/v1';
   const matches = matchesTarget(route, origin);
   const previous = matches ? doc.user?.providers?.radiance?.models ?? route.models ?? [] : [];
   const models = await load(previous);
   signal.throwIfAborted();
-  if (doc.base?.providers?.radiance) throw new Error('inherited provider');
   if (llm) ownsRoute(llm);
   if (models.length ? matches && isDeepStrictEqual(previous, models) : !route) return false;
   const entry = editor.entries().find(row => row.options.id === ns);

@@ -72,6 +72,18 @@ test('an authoritative chat card can still update without optional Fleet metadat
   assert.equal(writes.length, 1);
 });
 
+test('mixed catalogs retain Fleet limits and capabilities for resident chat models', async t => {
+  const chat = {id, state:'resident', max_model_len:32768, capabilities:{chat:true}};
+  const listing = Response.json({data:[chat, {id:'embedding', state:'cold', capabilities:{chat:false}}]});
+  const fleet = Response.json({models:[{...model, max_output_tokens:512}]});
+  const {reads, writes} = await tick(t, listing, fleet);
+  assert.deepEqual(reads.map(r => r[1]), ['/v1/models', '/admin/fleet']);
+  const [entry] = writes[0].providers.radiance.models;
+  assert.equal(entry.maxTokens, 512);
+  assert.deepEqual(entry.input, ['text', 'image']);
+  assert.equal(entry.reasoningEfforts.high, 'high');
+});
+
 for (const [label, args] of [
   ['unclassified Fleet row', [Response.json({data:[{id,state:'cold',max_model_len:8192}]}),
     Response.json({models:[{id}]})]],

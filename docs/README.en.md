@@ -6,7 +6,7 @@ Check Radiance throughput, queued requests, KV cache and GPU usage in the [DeepS
 
 ![Radiance dashboard showing throughput, requests and GPU metrics under simulated load](images/overview.en.png)
 
-## Install
+## Install (DSH Web 0.4)
 
 You need a DSH owner session. **The key travels over unencrypted HTTP to the address you specify. Use a trusted network only.** Disable any local copy first.
 
@@ -16,7 +16,7 @@ Moving from `@wuzicangjie/dsh-radiance-monitor`? Note the IP address, port and s
 dsh plugin --profile web add dsh-radiance-monitor
 ```
 
-Restart DSH and reload the page.
+Reload DSH Web.
 
 ## Get started
 

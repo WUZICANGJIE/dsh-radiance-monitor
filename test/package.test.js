@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {readFile, stat, readdir} from 'node:fs/promises';
 import {SaxesParser} from 'saxes';
 import {runInNewContext} from 'node:vm';
-import {registerPanel} from '../src/lifecycle.js';
-import {PACKAGE, SERVICE} from '../dist/contract.js';
+import {registerPanel, mountMonitor} from '../src/lifecycle.js';
+import {PACKAGE, SERVICE, descriptor} from '../dist/contract.js';
 
 test('public package, standalone lazy Client, safe exported icon and metadata', async () => {
   const read = file => readFile(file, 'utf8');
@@ -74,4 +74,22 @@ test('launcher uses target key and teardown never closes a different panel', () 
     assert.equal(entries.size, 0);
     assert.deepEqual(navigation, selected === panel ? [null] : []);
   }
+});
+
+test('mountMonitor injects the canonical 0.4 remote namespace key', async () => {
+  const injected = [];
+  let unmounted = 0, disposed = 0;
+  const ctx = {
+    remote: {async $mount() { return async () => { unmounted++; }; }},
+    inject(deps, ready) {
+      injected.push(deps);
+      ready(ctx);
+      return Object.assign(Promise.resolve(), {async dispose() { disposed++; }});
+    },
+  };
+  const release = await mountMonitor(ctx, PACKAGE, [descriptor], () => {});
+  assert.deepEqual(injected, [[`remote:${SERVICE}`]]);
+  await release();
+  assert.equal(disposed, 1);
+  assert.equal(unmounted, 1);
 });

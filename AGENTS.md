@@ -12,7 +12,8 @@ Monitor Radiance from DSH Web. Dashboard reads must never load a model, create a
 
 ## Changes and documentation
 
-- Reproduce bugs first and cover the failing behavior. Prefer public host APIs and capability checks over version pins, DOM assumptions, new dependencies or speculative abstractions. Fail closed on uncertain permissions.
+- Target only the latest DSH Web release (currently 0.4). Use its public APIs. Remove old host shims, not saved settings, permission checks or recovery from service failures.
+- Reproduce bugs first. For performance changes, compare the published and packed builds on the same workload. Prefer clear, maintainable code over smaller diffs or faster benchmarks. Skip optimizations that require new cache invalidation, private host APIs or extra lifecycle state.
 - Use DSH controls and theme tokens. Keep the settings page and dashboard in sync with the DSH interface language. Update Simplified Chinese and English copy together, including chart labels, accessible names and status messages. Verify changed controls in a browser in light and dark themes, not just in DOM mocks.
 - Keep [Chinese](README.md) and [English](docs/README.en.md) aligned and linked. Write for first use; keep license, attribution and data-sharing notices. Keep the English file under `docs/` to avoid npm auto-packing a second root README. Refresh `docs/images/overview.png` from the real UI with sample data after material visual changes.
 - Use synthetic credentials and local fixtures. No real accounts, billed calls or telemetry by default. Only log sanitized failure categories, never content, IDs, raw errors or credentials.
@@ -20,7 +21,7 @@ Monitor Radiance from DSH Web. Dashboard reads must never load a model, create a
 ## Verification
 
 - Install with `npm ci --ignore-scripts`. Run `npm test` and `python3 .github/scripts/test_pack_gate.py`. Validate the real archive with `python3 .github/scripts/pack_gate.py --root . --tarball <archive.tgz>`.
-- For runtime changes, install the exact `npm pack --ignore-scripts` archive in a disposable Web profile on the requested DSH version. Isolate the working directory and home paths. An active bundle alone is not proof.
+- Test the packed `.tgz` on the latest running DSH Web in disposable profiles. Check fresh install, hot update from npm’s previous release, saved settings and a cold restart. Exercise the changed action, not just activation.
 - Check Save and cold restart, a Fleet-only outage and recovery, a valid empty list, and disabling sync during a delayed read. Read back saved settings and check the live picker.
 
 ## Releases

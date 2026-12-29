@@ -2,7 +2,7 @@ export async function mountMonitor(ctx, pkg, descriptors, ready) {
   // The namespace is a separate Cordis dependency created by $mount. Adding
   // it to the parent would prevent that parent from ever starting.
   const unmount = await ctx.remote.$mount({package: pkg, descriptors});
-  const panel = ctx.inject([`remote.${descriptors[0].namespace}`], ready);
+  const panel = ctx.inject([`remote:${descriptors[0].namespace}`], ready);
   await panel;
   return async () => {
     await panel.dispose();

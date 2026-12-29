@@ -43,6 +43,8 @@ const nonChat = ['embedding', 'rerank', 'classify', 'image_generation', 'video_g
   'audio_generation', 'shape_generation'];
 const taskKinds = [...nonChat, 'embed', 'embeddings', 'reranker', 'asr', 'stt', 'tts',
   'transcribe', 'transcription', 'forcedaligner', 'speech_to_text', 'text_to_speech'];
+const taskKindSet = new Set(taskKinds);
+const taskNamePattern = new RegExp(`_(?:${taskKinds.join('|')})_`);
 const modalityKinds = new Set(['image', 'video', 'audio', 'speech']);
 const flags = ['chat', 'image', 'reasoning', ...nonChat];
 
@@ -59,10 +61,11 @@ function capabilities(model) {
 export function chatSupport(row, caps = row?.capabilities ?? {}) {
   // Radiance reports chat:true even for Qwen3-ASR. Match a task token in
   // the model name, not its namespace or the generic audio input flag.
+  const kind = typeof row?.kind === 'string' ? row.kind.toLowerCase().replaceAll('-', '_') : '';
+  if (taskKindSet.has(kind)) return false;
   const id = typeof row?.id === 'string' ? row.id : '';
   const name = '_' + id.slice(id.lastIndexOf('/') + 1).toLowerCase().replace(/[-.:]/g, '_') + '_';
-  const kind = typeof row?.kind === 'string' ? row.kind.toLowerCase().replaceAll('-', '_') : '';
-  if (taskKinds.some(task => kind === task || name.includes(`_${task}_`))) return false;
+  if (taskNamePattern.test(name)) return false;
   if (caps.chat != null) return caps.chat;
   if (modalityKinds.has(kind) || nonChat.some(key => caps[key] === true)) return false;
 }

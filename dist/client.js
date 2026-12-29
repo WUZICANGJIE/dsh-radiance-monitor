@@ -251,17 +251,19 @@ function requestRows(model) {
 // Build SVG paths on a fixed grid. Keep both extrema in each time bucket so
 // a short prefill burst survives a one-hour window. A null always breaks a path.
 function plot(rows, index, start, end, buckets, fixedMax = 0) {
-  return plotColumns(rows, index, start, end, buckets, [fixedMax], false)[0];
+  return plotSeries(rows, start, end, [{index, buckets, fixedMax, spark: false}])[0];
 }
 
 function sparklines(rows, firstColumn, start, end, maxima) {
-  return plotColumns(rows, firstColumn, start, end, 60, maxima, true);
+  return plotSeries(rows, start, end, maxima.map((fixedMax, i) => ({
+    index: firstColumn + i, buckets: 60, fixedMax, spark: true,
+  })));
 }
 
-// Adjacent columns share timestamps and buckets, not gaps or scales.
-function plotColumns(rows, firstColumn, start, end, buckets, maxima, spark) {
-  const series = maxima.map((fixedMax, i) => ({
-    index: firstColumn + i, fixedMax, peak: 0, sum: 0, count: 0,
+// Dashboard charts share a time axis but keep independent scales and gaps.
+function plotSeries(rows, start, end, specs) {
+  const series = specs.map(({index, buckets, fixedMax = 0, spark = false}) => ({
+    index, buckets, fixedMax, spark, peak: 0, sum: 0, count: 0,
     bucket: null, first: null, low: null, high: null, last: null, segments: [], segment: [],
   }));
   // At most four distinct points. Reuse the same small buffer across buckets.
@@ -307,7 +309,7 @@ function plotColumns(rows, firstColumn, start, end, buckets, maxima, spark) {
     if (at < start || at > end) continue;
     const gap = lastTime !== null && at - lastTime > 3;
     lastTime = at;
-    const bucket = Math.floor((at - start) / (end - start) * buckets);
+    const progress = (at - start) / (end - start);
     for (const s of series) {
       const value = row[s.index];
       if (!Number.isFinite(value)) {
@@ -315,11 +317,12 @@ function plotColumns(rows, firstColumn, start, end, buckets, maxima, spark) {
         continue;
       }
       if (gap) split(s);
-      if (!spark) {
+      if (!s.spark) {
         s.count++;
         s.sum += value;
       }
-      if (!spark || !s.fixedMax) s.peak = Math.max(s.peak, value);
+      if (!s.spark || !s.fixedMax) s.peak = Math.max(s.peak, value);
+      const bucket = Math.floor(progress * s.buckets);
       if (!s.first || s.bucket !== bucket) {
         flush(s);
         s.bucket = bucket;
@@ -332,7 +335,7 @@ function plotColumns(rows, firstColumn, start, end, buckets, maxima, spark) {
   }
   return series.map(s => {
     split(s);
-    const {index, segments, count, sum, fixedMax} = s;
+    const {index, segments, count, sum, fixedMax, spark} = s;
     const peak = spark || count ? s.peak : null;
     const unit = 10 ** (Math.floor(Math.log10(peak || 1)) - 1);
     const max = fixedMax || Math.max(1, Math.ceil(peak / unit / 2) * unit * 2);
@@ -406,7 +409,7 @@ async function mountMonitor(ctx, pkg, descriptors, ready) {
   // The namespace is a separate Cordis dependency created by $mount. Adding
   // it to the parent would prevent that parent from ever starting.
   const unmount = await ctx.remote.$mount({package: pkg, descriptors});
-  const panel = ctx.inject([`remote.${descriptors[0].namespace}`], ready);
+  const panel = ctx.inject([`remote:${descriptors[0].namespace}`], ready);
   await panel;
   return async () => {
     await panel.dispose();
@@ -650,13 +653,12 @@ function createPlugin(React, css, labels, {
         trend != null && h(Spark, {line: trend})));
     }
 
-    function Chart({view, name, column, current, stale}) {
+    function Chart({view, name, column, graph, current, stale}) {
       // DSH re-renders the slot on locale changes but keeps its bound t stable.
       const lang = t('lang');
       const rate = n => n >= 1000000 ? small[lang].format(n) : metric(n);
       const {start, end} = view;
       const rows = view.model?.rows ?? [];
-      const graph = useMemo(() => plot(rows, column, start, end, 360), [rows, column, start, end]);
       const [cursor, setCursor] = useState(null);
       const paint = 'rd-' + useId().replace(/[^a-zA-Z0-9_-]/g, '');
       const hit = cursorHit(rows, column, start, end, cursor);
@@ -895,8 +897,20 @@ function createPlugin(React, css, labels, {
           request: (q, signal) => ctx.remote[SERVICE].history(q, signal),
           publish: next => setResult(prev => panelResult(prev, next, range, selection))});
       }, [selected, range, selection, origin]);
-      const trends = useMemo(() => view?.id ? sparklines(view.model?.rows ?? [], 3, view.start, view.end,
-        [0, 0, view.model?.kv_bytes_total, 1, 1, 0]) : [], [view]);
+      const {decode, prefill, trends} = useMemo(() => {
+        if (!view?.id) return {trends: []};
+        const [decode, prefill, ...trends] = plotSeries(view.model?.rows ?? [], view.start, view.end, [
+          {index: 1, buckets: 360},
+          {index: 2, buckets: 360},
+          {index: 3, buckets: 60, spark: true},
+          {index: 4, buckets: 60, spark: true},
+          {index: 5, buckets: 60, fixedMax: view.model?.kv_bytes_total, spark: true},
+          {index: 6, buckets: 60, fixedMax: 1, spark: true},
+          {index: 7, buckets: 60, fixedMax: 1, spark: true},
+          {index: 8, buckets: 60, spark: true},
+        ]);
+        return {decode, prefill, trends};
+      }, [view]);
       const service = view?.service;
       const current = view?.id ? service?.models?.find(m => m.id === view.id) : null;
       const choices = [...new Set((service?.models ?? []).filter(m => m.state === 'resident' && m.id).map(m => m.id))];
@@ -944,8 +958,8 @@ function createPlugin(React, css, labels, {
                   'aria-busy': loading && n === range, onClick: () => setRange(n)}, t('range' + n))))),
             view && h(React.Fragment, null,
               view.id ? h('div', {className: 'rd-grid' + (switching || !view.model ? ' rd-pending-model' : ''), 'aria-busy': loading},
-                h(Chart, {key: `decode:${view.id}:${view.model?.started_at}`, view, name: 'decode', column: 1, current: view.model?.decode_tps, stale}),
-                h(Chart, {key: `prefill:${view.id}:${view.model?.started_at}`, view, name: 'prefill', column: 2, current: view.model?.prefill_tps, stale}),
+                h(Chart, {key: `decode:${view.id}:${view.model?.started_at}`, view, name: 'decode', column: 1, graph: decode, current: view.model?.decode_tps, stale}),
+                h(Chart, {key: `prefill:${view.id}:${view.model?.started_at}`, view, name: 'prefill', column: 2, graph: prefill, current: view.model?.prefill_tps, stale}),
                 h(Hardware, {view}), h(Workload, {view, trends}),
                 h(Requests, {view}), h(Speculation, {view, trends})) :
                 h(React.Fragment, null, wrap('rd-muted', t('noModelNote')), h(Hardware, {view})),

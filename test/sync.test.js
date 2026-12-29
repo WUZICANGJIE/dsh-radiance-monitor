@@ -83,12 +83,16 @@ test('do not shadow an independent provider or delete an inherited route', async
   const f = fixture(undefined);
   const {settings, editor} = f;
   for (const rows of [[], [{provider:'radiance', settingsNs:'separate', settingsPath:[]}]]) {
+    let loads = 0;
     const llm = {listConfigurableProviders: () => rows, listProviders: () => [{id:'radiance'}]};
-    await assert.rejects(syncOnce(settings,base,f.controller.signal,async () => models,llm,editor), /conflicting provider/);
+    await assert.rejects(syncOnce(settings,base,f.controller.signal,async () => {loads++;return models;},llm,editor), /conflicting provider/);
+    assert.equal(loads, 0);
   }
   f.doc.base = f.doc.value;
   f.doc.value.providers.radiance = {models};
-  await assert.rejects(f.run(async () => []));
+  let inheritedLoads = 0;
+  await assert.rejects(f.run(async () => {inheritedLoads++;return [];}));
+  assert.equal(inheritedLoads, 0);
   assert.deepEqual(f.calls, []);
 });
 

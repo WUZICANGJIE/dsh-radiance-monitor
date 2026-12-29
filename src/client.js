@@ -184,13 +184,12 @@ function createPlugin(React, css, labels, {
         trend != null && h(Spark, {line: trend})));
     }
 
-    function Chart({view, name, column, current, stale}) {
+    function Chart({view, name, column, graph, current, stale}) {
       // DSH re-renders the slot on locale changes but keeps its bound t stable.
       const lang = t('lang');
       const rate = n => n >= 1000000 ? small[lang].format(n) : metric(n);
       const {start, end} = view;
       const rows = view.model?.rows ?? [];
-      const graph = useMemo(() => plot(rows, column, start, end, 360), [rows, column, start, end]);
       const [cursor, setCursor] = useState(null);
       const paint = 'rd-' + useId().replace(/[^a-zA-Z0-9_-]/g, '');
       const hit = cursorHit(rows, column, start, end, cursor);
@@ -429,8 +428,20 @@ function createPlugin(React, css, labels, {
           request: (q, signal) => ctx.remote[SERVICE].history(q, signal),
           publish: next => setResult(prev => panelResult(prev, next, range, selection))});
       }, [selected, range, selection, origin]);
-      const trends = useMemo(() => view?.id ? sparklines(view.model?.rows ?? [], 3, view.start, view.end,
-        [0, 0, view.model?.kv_bytes_total, 1, 1, 0]) : [], [view]);
+      const {decode, prefill, trends} = useMemo(() => {
+        if (!view?.id) return {trends: []};
+        const [decode, prefill, ...trends] = plotSeries(view.model?.rows ?? [], view.start, view.end, [
+          {index: 1, buckets: 360},
+          {index: 2, buckets: 360},
+          {index: 3, buckets: 60, spark: true},
+          {index: 4, buckets: 60, spark: true},
+          {index: 5, buckets: 60, fixedMax: view.model?.kv_bytes_total, spark: true},
+          {index: 6, buckets: 60, fixedMax: 1, spark: true},
+          {index: 7, buckets: 60, fixedMax: 1, spark: true},
+          {index: 8, buckets: 60, spark: true},
+        ]);
+        return {decode, prefill, trends};
+      }, [view]);
       const service = view?.service;
       const current = view?.id ? service?.models?.find(m => m.id === view.id) : null;
       const choices = [...new Set((service?.models ?? []).filter(m => m.state === 'resident' && m.id).map(m => m.id))];
@@ -478,8 +489,8 @@ function createPlugin(React, css, labels, {
                   'aria-busy': loading && n === range, onClick: () => setRange(n)}, t('range' + n))))),
             view && h(React.Fragment, null,
               view.id ? h('div', {className: 'rd-grid' + (switching || !view.model ? ' rd-pending-model' : ''), 'aria-busy': loading},
-                h(Chart, {key: `decode:${view.id}:${view.model?.started_at}`, view, name: 'decode', column: 1, current: view.model?.decode_tps, stale}),
-                h(Chart, {key: `prefill:${view.id}:${view.model?.started_at}`, view, name: 'prefill', column: 2, current: view.model?.prefill_tps, stale}),
+                h(Chart, {key: `decode:${view.id}:${view.model?.started_at}`, view, name: 'decode', column: 1, graph: decode, current: view.model?.decode_tps, stale}),
+                h(Chart, {key: `prefill:${view.id}:${view.model?.started_at}`, view, name: 'prefill', column: 2, graph: prefill, current: view.model?.prefill_tps, stale}),
                 h(Hardware, {view}), h(Workload, {view, trends}),
                 h(Requests, {view}), h(Speculation, {view, trends})) :
                 h(React.Fragment, null, wrap('rd-muted', t('noModelNote')), h(Hardware, {view})),

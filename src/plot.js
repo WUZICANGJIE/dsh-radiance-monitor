@@ -1,17 +1,19 @@
 // Build SVG paths on a fixed grid. Keep both extrema in each time bucket so
 // a short prefill burst survives a one-hour window. A null always breaks a path.
 export function plot(rows, index, start, end, buckets, fixedMax = 0) {
-  return plotColumns(rows, index, start, end, buckets, [fixedMax], false)[0];
+  return plotSeries(rows, start, end, [{index, buckets, fixedMax, spark: false}])[0];
 }
 
 export function sparklines(rows, firstColumn, start, end, maxima) {
-  return plotColumns(rows, firstColumn, start, end, 60, maxima, true);
+  return plotSeries(rows, start, end, maxima.map((fixedMax, i) => ({
+    index: firstColumn + i, buckets: 60, fixedMax, spark: true,
+  })));
 }
 
-// Adjacent columns share timestamps and buckets, not gaps or scales.
-function plotColumns(rows, firstColumn, start, end, buckets, maxima, spark) {
-  const series = maxima.map((fixedMax, i) => ({
-    index: firstColumn + i, fixedMax, peak: 0, sum: 0, count: 0,
+// Dashboard charts share a time axis but keep independent scales and gaps.
+export function plotSeries(rows, start, end, specs) {
+  const series = specs.map(({index, buckets, fixedMax = 0, spark = false}) => ({
+    index, buckets, fixedMax, spark, peak: 0, sum: 0, count: 0,
     bucket: null, first: null, low: null, high: null, last: null, segments: [], segment: [],
   }));
   // At most four distinct points. Reuse the same small buffer across buckets.
@@ -57,7 +59,7 @@ function plotColumns(rows, firstColumn, start, end, buckets, maxima, spark) {
     if (at < start || at > end) continue;
     const gap = lastTime !== null && at - lastTime > 3;
     lastTime = at;
-    const bucket = Math.floor((at - start) / (end - start) * buckets);
+    const progress = (at - start) / (end - start);
     for (const s of series) {
       const value = row[s.index];
       if (!Number.isFinite(value)) {
@@ -65,11 +67,12 @@ function plotColumns(rows, firstColumn, start, end, buckets, maxima, spark) {
         continue;
       }
       if (gap) split(s);
-      if (!spark) {
+      if (!s.spark) {
         s.count++;
         s.sum += value;
       }
-      if (!spark || !s.fixedMax) s.peak = Math.max(s.peak, value);
+      if (!s.spark || !s.fixedMax) s.peak = Math.max(s.peak, value);
+      const bucket = Math.floor(progress * s.buckets);
       if (!s.first || s.bucket !== bucket) {
         flush(s);
         s.bucket = bucket;
@@ -82,7 +85,7 @@ function plotColumns(rows, firstColumn, start, end, buckets, maxima, spark) {
   }
   return series.map(s => {
     split(s);
-    const {index, segments, count, sum, fixedMax} = s;
+    const {index, segments, count, sum, fixedMax, spark} = s;
     const peak = spark || count ? s.peak : null;
     const unit = 10 ** (Math.floor(Math.log10(peak || 1)) - 1);
     const max = fixedMax || Math.max(1, Math.ceil(peak / unit / 2) * unit * 2);

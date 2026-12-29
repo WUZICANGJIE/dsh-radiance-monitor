@@ -6,7 +6,7 @@
 
 ![Radiance 监控面板，展示吞吐量、队列和 GPU 指标（模拟负载）](https://raw.githubusercontent.com/WUZICANGJIE/dsh-radiance-monitor/main/docs/images/overview.png)
 
-## 安装
+## 安装（DSH Web 0.4）
 
 需要 DSH 所有者权限。**密钥通过 HTTP 明文发送，请只连接可信网络中的服务器。** 如果装过本地版，请先停用。
 
@@ -16,7 +16,7 @@
 dsh plugin --profile web add dsh-radiance-monitor
 ```
 
-重启 DSH，刷新网页。
+刷新 DSH 网页。
 
 ## 开始使用
 
