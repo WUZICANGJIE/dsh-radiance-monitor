@@ -1,11 +1,13 @@
 import {test} from 'node:test';
 import {AsyncLocalStorage, AsyncResource} from 'node:async_hooks';
 import assert from 'node:assert/strict';
+import {PACKAGE} from '../src/contract.js';
 import {syncOnce, watchModels} from '../src/sync.js';
 
 const base = 'http://192.168.1.10';
 const entry = {options: {id: 'llm-pi-ai'}};
 const models = [{id: 'tiny', input: ['text'], contextWindow: 65536, maxTokens: 16384}];
+const oldRoute = {apiKeyEnv: 'RADIANCE_API_KEY', baseURL: base + '/v1', models: [{id: 'old'}]};
 function fixture(existing, next = models) {
   const calls = [];
   const providers = {untouched: {models: [{id: 'unrelated'}]}};
@@ -121,15 +123,183 @@ test('queued writes recheck cancellation and revision when the editor actually g
   }
 });
 
-function watcher(t, load) {
-  const f = fixture(undefined);
+for (const mode of ['install', 'upgrade']) {
+  test(`hot ${mode} writes models outside the transaction that first imported the plugin`, async t => {
+    const catalogs = [models, [{...models[0], id: 'next'}]];
+    let reads = 0;
+    const watch = await hotWatcher(t, async () => catalogs[reads++], mode);
+    watch.changed();
+    if (mode === 'install') watch.hmr.run('save', () => watch.set(base));
+    await watch.tick(0);
+    await watch.tick(30000);
+    watch.dispose();
+    assert.deepEqual(watch.seen, [undefined, undefined]);
+    assert.deepEqual(watch.writes.map(row => row.providers.radiance.models), catalogs);
+    assert.deepEqual(watch.notices, []);
+  });
+}
+
+test('first enable after disabled startup matches the full Loader entry ID', async t => {
+  const watch = await hotWatcher(t, async () => models, 'enable');
+  watch.changed(`include:${PACKAGE}:radiance`, 'plugin');
+  await watch.tick(0);
+  watch.dispose();
+  assert.deepEqual(watch.seen, [undefined]);
+  assert.deepEqual(watch.writes.map(row => row.providers.radiance.models), [models]);
+});
+
+for (const mode of ['cold', 'hot']) {
+  test(`${mode} module reactivation by the file watcher needs no manager event`, async t => {
+    const hmr = new AsyncLocalStorage();
+    const profile = {};
+    const {watchModels} = await hmr.run(mode === 'hot' ? 'install' : undefined,
+      () => import(`../src/sync.js?reactivate-${mode}`));
+    const activate = () => watcher(t, async () => models, watchModels, oldRoute, profile);
+    const first = hmr.run(mode === 'hot' ? 'install' : undefined, activate);
+    if (mode === 'hot') first.changed();
+    first.dispose();
+    const next = hmr.run('file reload', activate);
+    rejectNested(next, hmr);
+    await next.tick(0);
+    next.dispose();
+    assert.deepEqual(next.writes.map(row => row.providers.radiance.models), [models]);
+    assert.deepEqual(next.notices, []);
+  });
+}
+
+function rejectNested(watch, hmr) {
+  const seen = [];
+  const {edit} = watch.editor;
+  watch.editor.edit = (...args) => {
+    seen.push(hmr.getStore());
+    if (hmr.getStore()) throw new Error('HMR transactions cannot be nested');
+    return edit(...args);
+  };
+  return seen;
+}
+
+test('reactivation scopes do not leak between profiles using the same module', async t => {
+  const host = new AsyncLocalStorage();
+  const {watchModels} = await host.run('first', () => import('../src/sync.js?profiles'));
+  const seen = [];
+  const activate = profile => watcher(t, async () => {
+    seen.push(host.getStore());
+    return models;
+  }, watchModels, oldRoute, profile);
+  const profile = {};
+  const first = host.run('first', () => activate(profile));
+  first.dispose();
+  const second = host.run('second', () => activate({}));
+  await second.tick(0);
+  second.dispose();
+  const again = host.run('reload', () => activate(profile));
+  await again.tick(0);
+  again.dispose();
+  assert.deepEqual(seen, ['second', 'first']);
+});
+
+async function hotWatcher(t, load, mode = 'upgrade') {
+  const hmr = new AsyncLocalStorage();
+  const watch = await hmr.run(mode, async () => {
+    // Bypass the cold ESM cache: DSH imports and activates inside runExclusive.
+    const {watchModels} = await import(`../src/sync.js?${encodeURIComponent(t.name)}`);
+    return watcher(t, load, watchModels, mode === 'install' ? undefined : oldRoute);
+  });
+  return {...watch, hmr, seen: rejectNested(watch, hmr)};
+}
+
+test('late manager completion during a read publishes the result without fetching twice', async t => {
+  let reads = 0;
+  const {promise, resolve} = Promise.withResolvers();
+  const watch = await hotWatcher(t, () => {reads++; return promise;});
+  const pending = watch.tick(0);
+  watch.changed();
+  resolve(models);
+  await pending;
+  assert.deepEqual(watch.seen, [undefined]);
+  assert.deepEqual(watch.writes.map(row => row.providers.radiance.models), [models]);
+  assert.equal(reads, 1);
+  assert.deepEqual([...watch.timers.values()].map(row => row.delay), [30000]);
+  watch.dispose();
+});
+
+test('late completion rescues a rejected hot write immediately, not on unrelated installs', async t => {
+  const watch = await hotWatcher(t, async () => models);
+  await watch.tick(0);
+  assert.deepEqual(watch.seen, ['upgrade']);
+  assert.equal(watch.writes.length, 0);
+  watch.changed('another-plugin');
+  assert.deepEqual([...watch.timers.values()].map(row => row.delay), [30000]);
+  watch.changed();
+  await watch.tick(0);
+  assert.deepEqual(watch.seen, ['upgrade', undefined]);
+  assert.deepEqual(watch.writes.map(row => row.providers.radiance.models), [models]);
+  assert.deepEqual([...watch.timers.values()].map(row => row.delay), [30000]);
+  watch.dispose();
+});
+
+test('late completion between editor rejection and catch leaves one immediate retry', async t => {
+  const watch = await hotWatcher(t, async () => models);
+  const {edit} = watch.editor;
+  watch.editor.edit = async (...args) => {
+    try { return await edit(...args); }
+    finally { watch.hmr.exit(() => watch.changed()); }
+  };
+  await watch.tick(0);
+  await watch.tick(0);
+  assert.deepEqual(watch.seen, ['upgrade', undefined]);
+  assert.equal(watch.writes.length, 1);
+  watch.dispose();
+});
+
+test('late completion never retries a failed read', async t => {
+  const offline = await hotWatcher(t, async () => {throw new Error('offline');});
+  await offline.tick(0);
+  offline.changed();
+  assert.deepEqual([...offline.timers.values()].map(row => row.delay), [30000]);
+  offline.dispose();
+});
+
+test('late completion never replays an admitted write after an uncertain result', async t => {
+  const watch = watcher(t, async () => models, watchModels, oldRoute);
+  const {edit} = watch.editor;
+  watch.editor.edit = async (...args) => {
+    await edit(...args);
+    throw new Error('readback failed');
+  };
+  await watch.tick(0);
+  watch.changed();
+  assert.equal(watch.writes.length, 1);
+  assert.deepEqual([...watch.timers.values()].map(row => row.delay), [30000]);
+  watch.dispose();
+});
+
+test('late completion cannot publish after disable', async t => {
+  const watch = await hotWatcher(t, async () => models);
+  await watch.tick(0);
+  watch.set(null);
+  watch.changed();
+  assert.equal(watch.timers.size, 0);
+  assert.equal(watch.writes.length, 0);
+  watch.dispose();
+});
+
+function watcher(t, load, start = watchModels, previous, profileContext = {}) {
+  const f = fixture(previous);
   const notices = [], events = [], writes = f.calls;
-  let origin = null, change, dispose;
+  let origin = previous ? base : null, change, dispose, operation;
   const ctx = {
     emit(...args) {events.push(args);},
-    on(event, cb) {assert.equal(event, 'loader/volatile-update');change = cb;},
+    fiber: {entry: {id: `include:${PACKAGE}:radiance`}},
+    on(event, cb) {
+      if (event === 'plugin-manager/operation') {
+        operation = cb;
+        return () => {operation = undefined;};
+      }
+      assert.equal(event, 'loader/volatile-update');change = cb;
+    },
     effect(cb) {dispose = cb();},
-    get(name) {return {settings:f.settings, configEditor:f.editor}[name];},
+    get(name) {return {settings:f.settings, configEditor:f.editor, profileContext}[name];},
     logger:{warn(message){notices.push(message);}},
   };
   const timers = new Map();
@@ -138,7 +308,7 @@ function watcher(t, load) {
     timers.set(handle, {cb: AsyncResource.bind(cb), delay});return handle;
   });
   t.mock.method(globalThis, 'clearTimeout', h => timers.delete(h));
-  watchModels(ctx, () => origin, load);
+  start(ctx, () => origin, load);
   const tick = async delay => {
     assert.equal(timers.size, 1);
     const [handle, timer] = timers.entries().next().value;
@@ -146,7 +316,11 @@ function watcher(t, load) {
     timers.delete(handle);
     await timer.cb();
   };
-  return {tick, timers, notices, events, writes, dispose, set(value) {origin = value;change();}};
+  return {tick, timers, notices, events, writes, dispose, editor: f.editor,
+    changed(target = PACKAGE, reason = 'install') {
+      operation?.({reason, target, phase: 'settled', application: 'applied', stage: 'enable'});
+    },
+    set(value) {origin = value;change();}};
 }
 
 test('no hidden timer while disabled; enable immediately, retry in 30s without leaking details, teardown stops it', async t => {

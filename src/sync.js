@@ -1,12 +1,15 @@
-import {AsyncResource} from 'node:async_hooks';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {isDeepStrictEqual} from 'node:util';
+import {PACKAGE} from './contract.js';
 
 const path = ['providers', 'radiance'];
 const ns = 'llm-pi-ai';
 export const KEY_REF = 'RADIANCE_API_KEY';
-// A timer created directly inside a volatile update inherits the loader's HMR
-// transaction, which cannot host another settings mutation. Capture outside it.
-const scope = new AsyncResource('RadianceModelSync');
+
+// File-watcher reactivation runs inside HMR without a manager notification.
+// Keep the working scope across fibers, but never share it between profiles.
+const scopes = new WeakMap();
+let importScope = AsyncLocalStorage.snapshot();
 
 function document(settings) {
   return settings.describe({redactSecrets: true}).find(row => row.ns === ns);
@@ -89,8 +92,23 @@ export async function syncOnce(settings, origin, signal, load, llm, editor) {
 // A generation owns one read and schedules its successor only after it settles.
 // Defer activation so volatile updates finish committing before reading settings.
 export function watchModels(ctx, getOrigin, load) {
-  let lifetime, timer;
+  let lifetime, timer, blocked = false;
+  const profile = ctx.get('profileContext') ?? ctx;
+  let run = scopes.get(profile) ?? importScope ?? AsyncLocalStorage.snapshot();
+  importScope = undefined;
+  scopes.set(profile, run);
+  // Even the import can run inside HMR. Only our own completed activation
+  // supplies a replacement scope; unrelated changes must not trigger reads.
+  const unsubscribe = ctx.on('plugin-manager/operation', op => {
+    if (op.phase !== 'settled' || op.stage !== 'enable' || op.application !== 'applied' ||
+        !op.target || (op.target !== PACKAGE && op.target !== ctx.fiber?.entry?.id)) return;
+    unsubscribe();
+    run = AsyncLocalStorage.snapshot();
+    scopes.set(profile, run);
+    if (blocked) restart();
+  });
   function stop() {
+    blocked = false;
     clearTimeout(timer);
     lifetime?.abort();
   }
@@ -103,23 +121,42 @@ export function watchModels(ctx, getOrigin, load) {
     let warned = false;
     async function tick() {
       if (signal.aborted) return;
+      blocked = false;
+      let pendingScope;
       try {
         const settings = ctx.get('settings');
         if (!settings || settings.writable === false) throw new Error('settings unavailable');
+        const editor = ctx.get('configEditor');
+        // Pick up completion during a read. Once admitted to the editor, never
+        // replay a write or a failed validation on a manager notification.
+        const scopedEditor = {
+          entries: () => editor.entries(),
+          edit(entry, change) {
+            pendingScope = run;
+            return run(() => editor.edit(entry, (raw, inherited) => {
+              pendingScope = undefined;
+              return change(raw, inherited);
+            }));
+          },
+        };
         const changed = await syncOnce(settings, origin, signal, previous => load(origin, signal, previous),
-          ctx.get('llm'), ctx.get('configEditor'));
+          ctx.get('llm'), scopedEditor);
         if (changed && !signal.aborted) ctx.emit('llm/models-updated', 'radiance');
         warned = false;
       } catch {
-        if (!signal.aborted && !warned) {
+        if (signal.aborted) return;
+        // Completion can race the rejection, or arrive after this catch.
+        if (pendingScope && pendingScope !== run) return restart();
+        blocked = Boolean(pendingScope);
+        if (!warned) {
           warned = true;
           ctx.logger.warn('Radiance model sync failed; retrying in 30 seconds.');
         }
       } finally {
-        if (!signal.aborted) timer = setTimeout(tick, 30000).unref();
+        if (!signal.aborted) timer = setTimeout(() => run(tick), 30000).unref();
       }
     }
-    timer = scope.runInAsyncScope(() => setTimeout(tick, 0).unref());
+    timer = setTimeout(() => run(tick), 0).unref();
   }
   ctx.on('loader/volatile-update', restart);
   ctx.effect(() => stop);

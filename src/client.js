@@ -451,12 +451,8 @@ function createPlugin(React, css, labels, {
       const prefix = range !== displayedRange ? target + ' · ' : '';
       const message = failure ? prefix + t(partial ? 'modelRetry' : 'retry', {error: t(failure)}) : null;
       const status = origin === null ? h('div', {className: 'rd-warning', role: 'status'}, t('checkAddress')) :
-        failure ? h('details', {className: 'rd-warning',
-        onKeyDown: e => {if (e.key === 'Escape') e.currentTarget.open = false;},
-        onBlur: e => {if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;}},
-        h('summary', null, h(IconWarningOutlineRegular, {size: 16}),
-          h('span', {role: 'status'}, message), h(IconChevronDownOutlineRegular, {size: 16})),
-        h('div', {className: 'rd-detail', 'aria-hidden': true}, message)) :
+        failure ? h('div', {className: 'rd-warning rd-retry', role: 'status'},
+          h(IconWarningOutlineRegular, {size: 16, 'aria-hidden': true}), message) :
         showLoading ? h('div', {className: 'rd-loading', role: 'status'}, h('progress', null),
           view ? t('loading', {range: target}) : t('connecting')) :
         wrap('rd-sub', span('', t('uptime'), ' ', duration(service.uptime)), view.id && span('', t('inFlight'), ' ', num(current?.in_flight)));

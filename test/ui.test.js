@@ -515,6 +515,37 @@ test('range pills keep the displayed series active while another range loads or 
   assert.equal(pills()[2].active, true);
 });
 
+function assertRetryNotice(nodes, message) {
+  assert.equal(nodes.filter(n => n === message).length, 1, message);
+  const notices = nodes.filter(n => n?.role === 'status');
+  assert.equal(notices.length, 1);
+  const notice = notices[0];
+  assert.equal(notice.tag, 'div');
+  const parts = contents(notice);
+  assert.ok(parts.includes(message));
+  const icons = parts.filter(n => n?.tag === ui.IconWarningOutlineRegular);
+  assert.deepEqual(icons.map(n => [n.size, n['aria-hidden']]), [[16, true]]);
+  for (const part of parts.filter(n => n?.tag)) {
+    assert.ok(['div', 'span', ui.IconWarningOutlineRegular].includes(part.tag));
+    assert.ok(!Object.keys(part).some(key => /^(on[A-Z]|tabIndex|aria-expanded)/.test(key)));
+  }
+}
+
+test('an outage shows one noninteractive warning until the dashboard reconnects', async () => {
+  const lang = await locale();
+  const display = {failure: 'offline'};
+  const render = monitor(display, lang.t);
+  lang.select('zh');
+  assertRetryNotice(contents(render()), '无法连接到 Radiance。每 2 秒重试一次。');
+  lang.select('en');
+  assertRetryNotice(contents(render()), 'Cannot reach Radiance. Retrying every 2s.');
+  display.failure = null;
+  display.view = {now: 300, service: {host: {}, models: []}};
+  const recovered = contents(render());
+  assert.ok(!recovered.some(n => n?.role === 'status' || n?.tag === ui.IconWarningOutlineRegular));
+  assert.ok(recovered.includes(english.live));
+});
+
 test('empty, loading and retry states follow DSH, including the last good time range', async () => {
   const lang = await locale();
   const display = {showLoading: true};
@@ -532,9 +563,9 @@ test('empty, loading and retry states follow DSH, including the last good time r
   assert.ok(nodes.includes('没有常驻模型'));
   assert.ok(nodes.includes('未上报 GPU 信息'));
   assert.ok(nodes.some(n => n?.['aria-pressed'] && n.children[0] === '1 分钟'));
-  assert.equal(nodes.find(n => n?.role === 'status').children[0], '5 分钟 · 模型历史数据：Radiance 响应超时。每 2 秒重试一次。');
+  assertRetryNotice(nodes, '5 分钟 · 模型历史数据：Radiance 响应超时。每 2 秒重试一次。');
   lang.select('en');
-  assert.ok(contents(render()).includes('5m · Model history: Radiance took too long to respond. Retrying every 2s.'));
+  assertRetryNotice(contents(render()), '5m · Model history: Radiance took too long to respond. Retrying every 2s.');
 });
 
 test('model sparklines share one history scan but keep independent scales and gaps', () => {
