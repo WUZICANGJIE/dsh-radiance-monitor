@@ -1,4 +1,5 @@
 import Schema from '@deepseek-ai/schemastery';
+import {installSubagentLimit} from './subagents.js';
 import {chatSupport, mapModels} from './catalog.js';
 import {KEY_REF, canShareKey, watchModels} from './sync.js';
 import {PACKAGE, SERVICE, DEFAULT_IP, DEFAULT_PORT, PRIVATE_IP, monitorOrigin, descriptor, keyDescriptors} from './contract.js';
@@ -6,6 +7,8 @@ import {PACKAGE, SERVICE, DEFAULT_IP, DEFAULT_PORT, PRIVATE_IP, monitorOrigin, d
 export const inject = ['credentials', 'typert'];
 export const Config = Schema.object({
   autoSync: Schema.boolean().default(false).volatile(),
+  limitSubagents: Schema.boolean().default(false).volatile(),
+  subagentLimit: Schema.number().min(0).max(Number.MAX_SAFE_INTEGER).step(1).default(1).volatile(),
   // Blank is the unconfigured state, never a valid request target.
   ipAddress: Schema.string().pattern(new RegExp(`^$|${PRIVATE_IP.source}`)).default(DEFAULT_IP).volatile(),
   port: Schema.number().min(1).max(65535).step(1).default(DEFAULT_PORT).volatile(),
@@ -203,6 +206,9 @@ function keyState(info) {
 }
 
 export function apply(ctx, config = Config({})) {
+  ctx.inject(['tools'], child => {
+    installSubagentLimit(child, () => config.limitSubagents?.get() === true ? config.subagentLimit.get() : null);
+  });
   let generation = 0;
   const restartSync = watchModels(ctx, () => config.autoSync?.get() === true ? monitorOrigin(config.ipAddress.get(), config.port.get()) : null,
     (origin, signal, previous) => loadCatalog(ctx.credentials, origin, signal, previous));

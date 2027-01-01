@@ -15,6 +15,16 @@ import {PACKAGE, SERVICE, parseAddress, monitorOrigin} from '../dist/contract.js
 import {saveAddress} from '../src/lifecycle.js';
 import {Config} from '../dist/host.js';
 
+test('subagent limit is opt-in, zero disables, only nonnegative safe integers are allowed', () => {
+  const defaults = Config({});
+  assert.equal(defaults.limitSubagents?.get(), false);
+  assert.equal(defaults.subagentLimit.get(), 1);
+  for (const subagentLimit of [0, 1, 9, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(Config({subagentLimit}).subagentLimit.get(), subagentLimit);
+  }
+  for (const subagentLimit of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => Config({subagentLimit}));
+});
+
 test('shared address restrictions: canonical RFC 1918, decimal port and no URL syntax', () => {
   const defaults = Config({});
   assert.equal(defaults.ipAddress.get(), '');
@@ -104,6 +114,18 @@ test('saving cannot opt in without an address or with a non-boolean flag', async
   assert.equal(writes, 0);
 });
 
+test('limit changes never report success on a mismatched readback or submit invalid data', async () => {
+  const source = {revision: 1, writable: true, status: 'ready', value: {limitSubagents: true, subagentLimit: 1}};
+  let writes = 0;
+  const form = {getSnapshot: () => source, mutate: async () => { ++writes; return true; }};
+  for (const subagentLimit of [undefined, 0.5, -2, '0', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(await saveAddress(form, 1, {limitSubagents: true, subagentLimit}), 'notSaved');
+  }
+  assert.equal(writes, 0);
+  assert.equal(await saveAddress(form, 1, {limitSubagents: true, subagentLimit: 0}), 'notSaved');
+  assert.equal(writes, 1);
+});
+
 test('native Config Editor round-trip in an isolated profile, no remount or live network', async t => {
   const anchor = fileURLToPath(new URL('../package.json', import.meta.url));
   const root = realpathSync(tmpdir());
@@ -118,7 +140,7 @@ test('native Config Editor round-trip in an isolated profile, no remount or live
     const scope = join(dir, 'node_modules', '@deepseek-ai');
     mkdirSync(scope);
     symlinkSync(join(dirname(anchor), 'node_modules', '@deepseek-ai', 'schemastery'), join(scope, 'schemastery'), 'junction');
-    for (const f of ['package.json', 'cordis.patch.yml', 'dist/host.js', 'dist/contract.js', 'dist/catalog.js', 'dist/sync.js']) {
+    for (const f of ['package.json', 'cordis.patch.yml', 'dist/host.js', 'dist/contract.js', 'dist/catalog.js', 'dist/sync.js', 'dist/subagents.js']) {
       copyFileSync(f, join(dest, f));
     }
     writeFileSync(join(dir, 'package.json'), JSON.stringify({private: true, dsh: {profile: {bundles: [PACKAGE]}}}));
@@ -143,10 +165,16 @@ test('native Config Editor round-trip in an isolated profile, no remount or live
     assert.ok(entry?.fiber, JSON.stringify({patches: patches(), internal: !!ctx.loader.internal,
       states: [...ctx.loader.entries()].map(e => [e.id, e.fiber?.state, e.fiber?.error?.message, e.error?.message])}));
     const initialUid = entry.fiber.uid;
-    assert.deepEqual(read().value, {ipAddress: '', port: 18089, autoSync: false});
+    const defaults = {limitSubagents: false, subagentLimit: 1};
+    assert.deepEqual(read().value, {ipAddress: '', port: 18089, autoSync: false, ...defaults});
     const form = {getSnapshot: () => ({...read(), status: 'ready', writable: true}),
       async mutate(ops, revision) {await settings.mutate(ns, ops, revision);return true;}};
-    const next = {...parseAddress('192.168.8.23', '8345'), autoSync: false};
+    const policy = {limitSubagents: true, subagentLimit: 0};
+    assert.equal(await saveAddress(form, read().revision, policy), 'saved');
+    assert.deepEqual(read().value, {ipAddress: '', port: 18089, autoSync: false, ...policy});
+    assert.deepEqual(composeEntries([patches()]).find(row => row.id === ns).config, policy);
+    await assert.rejects(settings.mutate(ns, [{op: 'set', path: ['subagentLimit'], value: -1}], read().revision));
+    const next = {...parseAddress('192.168.8.23', '8345'), autoSync: false, ...policy, subagentLimit: 3};
     assert.equal(await saveAddress(form, read().revision, next), 'saved');
     assert.deepEqual(read().value, next);
     assert.deepEqual(composeEntries([patches()]).find(row => row.id === ns).config, next);

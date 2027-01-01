@@ -158,7 +158,10 @@ export function watchModels(ctx, getOrigin, load) {
     }
     timer = setTimeout(() => run(tick), 0).unref();
   }
-  ctx.on('loader/volatile-update', restart);
+  ctx.on('loader/volatile-update', paths => {
+    if (paths?.length && paths.every(([key]) => key === 'limitSubagents' || key === 'subagentLimit')) return;
+    restart();
+  });
   ctx.effect(() => stop);
   restart();
   return restart;

@@ -35,6 +35,7 @@ EXPECTED = {
         "dist/contract.js",
         "dist/catalog.js",
         "dist/sync.js",
+        "dist/subagents.js",
         "dist/host.js",
         "icon.svg",
         "locale/en.json",

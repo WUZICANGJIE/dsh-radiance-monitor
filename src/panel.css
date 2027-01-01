@@ -37,6 +37,10 @@
 .rd24-sync {grid-column: 1 / -1}
 .rd24-sync label {grid-template-columns: 1fr auto; align-items: center; line-height: 18px}
 .rd24-sync > div {margin-top: 4px; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 20px}
+.rd24-limit label:last-of-type {margin-top: 12px; grid-template-columns: minmax(0, 1fr) var(--rd-action)}
+@container rd24-settings (max-width: 340px) {
+  .rd24-limit label:last-of-type {grid-template-columns: minmax(0, 1fr)}
+}
 .rd24-connection [role=alert] {grid-column: 1 / -1; color: var(--dsw-alias-state-warn-primary); font-size: 13px}
 .dsh-radiance-monitor {
   --rd-ink: var(--dsw-alias-label-primary);

@@ -43,6 +43,12 @@ test('public package, standalone lazy Client, safe exported icon and metadata', 
   }
 });
 
+test('the packed backend includes the subagent policy and binds it to the host', async () => {
+  const host = await readFile('dist/host.js', 'utf8');
+  assert.match(host, /import \{installSubagentLimit\} from '\.\/subagents\.js'/);
+  assert.equal(typeof (await import('../dist/subagents.js')).installSubagentLimit, 'function');
+});
+
 test('launcher uses target key and teardown never closes a different panel', () => {
   const panel = PACKAGE + ':radiance';
   for (const selected of [panel, 'miniflux-reader', null]) {

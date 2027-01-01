@@ -95,6 +95,8 @@ function createPlugin(React, css, labels, {
     const submitting = React.useRef(false);
     const alertId = useId();
     const syncHintId = useId();
+    const policyHintId = useId();
+    const limitHintId = useId();
     if (view !== 'page' || allowed !== true) return null;
     if (source.status === 'unavailable') return h('div', {lang: t('lang'), role: 'status'}, t('settingsUnavailable'));
     const ready = source.status === 'ready' && source.value != null;
@@ -102,28 +104,40 @@ function createPlugin(React, css, labels, {
     const locked = !ready || !source.writable || busy || savingKey;
     const current = {ipAddress: source.value?.ipAddress ?? '', port: String(source.value?.port ?? ''),
       autoSync: source.value?.autoSync === true && monitorOrigin(source.value.ipAddress, source.value.port) !== null,
+      limitSubagents: source.value?.limitSubagents === true,
+      subagentLimit: String(source.value?.subagentLimit ?? 1),
       revision: source.revision};
     const values = draft ?? current;
     const address = parseAddress(values.ipAddress, values.port);
-    const changed = values.ipAddress !== current.ipAddress || values.port !== current.port || values.autoSync !== current.autoSync;
+    const connectionChanged = values.ipAddress !== current.ipAddress || values.port !== current.port || values.autoSync !== current.autoSync;
+    const limitChanged = values.limitSubagents !== current.limitSubagents || values.subagentLimit !== current.subagentLimit;
+    const changed = connectionChanged || limitChanged;
     const error = ready && !source.writable ? 'readOnly' : feedback && !busy && feedback !== 'saved' ? feedback : null;
     function field(name, problem) {
       return h('label', null, t(name), h(Input, {
         className: 'rd24-input',
-        type: 'text', inputMode: name === 'port' ? 'numeric' : 'decimal', value: values[name], disabled: locked,
+        type: 'text', inputMode: name === 'ipAddress' ? 'decimal' : 'numeric', value: values[name],
+        disabled: locked || (name === 'subagentLimit' && !values.limitSubagents),
         autoComplete: 'off', spellCheck: false, 'aria-invalid': error === problem,
-        'aria-describedby': error === problem ? alertId : undefined,
+        'aria-describedby': error === problem ? alertId : name === 'subagentLimit' ? limitHintId : undefined,
         onChange: e => { setDraft({...values, [name]: e.target.value}); setFeedback(null); },
       }));
     }
     async function submit(event) {
       event.preventDefault();
       if (locked || !changed || submitting.current) return;
-      if (address.error) { setFeedback(address.error); return; }
+      if (connectionChanged && address.error) { setFeedback(address.error); return; }
+      const digits = values.subagentLimit.trim();
+      if (limitChanged && (!/^\d+$/.test(digits) || !Number.isSafeInteger(Number(digits)))) {
+        setFeedback('invalidLimit'); return;
+      }
       submitting.current = true;
       setFeedback('saving');
       try {
-        const result = await save(values.revision, {...address, autoSync: values.autoSync});
+        const result = await save(values.revision, {
+          ...connectionChanged && {...address, autoSync: values.autoSync},
+          ...limitChanged && {limitSubagents: values.limitSubagents, subagentLimit: Number(digits)},
+        });
         if (result === 'saved' || result === 'addressConflict') setDraft(null);
         setFeedback(result);
       } finally { submitting.current = false; }
@@ -146,6 +160,18 @@ function createPlugin(React, css, labels, {
             onChange: autoSync => { setDraft({...values, autoSync}); setFeedback(null); },
           })),
           h('div', {id: syncHintId}, t('autoSyncHint'))),
+        wrap('rd24-sync rd24-limit',
+          h('label', null, t('limitSubagents'), h(Switch, {
+            label: t('limitSubagents'), describedBy: policyHintId,
+            checked: values.limitSubagents, disabled: locked,
+            onChange: limitSubagents => {
+              setDraft({...values, limitSubagents, subagentLimit: limitSubagents ? values.subagentLimit : current.subagentLimit});
+              setFeedback(null);
+            },
+          })),
+          h('div', {id: policyHintId}, t('policyHint')),
+          field('subagentLimit', 'invalidLimit'),
+          h('div', {id: limitHintId}, t('limitHint'))),
         error && h('span', {role: 'alert', id: alertId}, t(error))),
       canSetKey && h(KeyForm, {key: `${source.revision}:${origin}`, origin, revision: source.revision,
         remote, setSaving: setSavingKey, t}));

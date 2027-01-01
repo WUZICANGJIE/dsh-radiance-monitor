@@ -320,6 +320,7 @@ function watcher(t, load, start = watchModels, previous, profileContext = {}) {
     changed(target = PACKAGE, reason = 'install') {
       operation?.({reason, target, phase: 'settled', application: 'applied', stage: 'enable'});
     },
+    update: paths => change(paths),
     set(value) {origin = value;change();}};
 }
 
@@ -344,6 +345,17 @@ test('no hidden timer while disabled; enable immediately, retry in 30s without l
   watch.set(base);
   watch.dispose();
   assert.equal(watch.timers.size, 0);
+});
+
+test('editing only the subagent policy does not restart model sync', async t => {
+  const watch = watcher(t, async () => models);
+  watch.set(base);
+  await watch.tick(0);
+  watch.update([['limitSubagents'], ['subagentLimit']]);
+  await watch.tick(30000);
+  watch.update([['autoSync'], ['subagentLimit']]);
+  await watch.tick(0);
+  watch.dispose();
 });
 
 test('change during a read cancels the old response and leaves one new schedule', async t => {

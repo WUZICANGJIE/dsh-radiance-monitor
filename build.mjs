@@ -31,6 +31,7 @@ for (const [file, content] of [
   ['./dist/contract.js', await read('src/contract.js')],
   ['./dist/catalog.js', await read('src/catalog.js')],
   ['./dist/sync.js', await read('src/sync.js')],
+  ['./dist/subagents.js', await read('src/subagents.js')],
   [manifest.exports['./client'], client],
 ]) {
   if (check) {

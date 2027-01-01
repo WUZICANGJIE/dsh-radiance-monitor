@@ -73,9 +73,9 @@ function settings(source, save, t = key => english[key], access = () => true) {
     if (form.role === 'status') return {nodes, form};
     const inputs = nodes.filter(n => n?.tag === ui.Input);
     const toggles = nodes.filter(n => n?.tag === Switch);
-    assert.deepEqual(inputs.map(n => n.type), ['text', 'text'], 'use host Inputs for IP and port');
-    assert.equal(toggles.length, 1, 'use the host Switch');
-    return {nodes, form, ip: inputs[0], port: inputs[1], toggle: toggles[0], button: nodes.find(n => n?.type === 'submit'),
+    assert.deepEqual(inputs.map(n => n.type), ['text', 'text', 'text'], 'use host Inputs for IP, port and limit');
+    assert.equal(toggles.length, 2, 'use native switches');
+    return {nodes, form, limit: inputs[2], policy: toggles[1], ip: inputs[0], port: inputs[1], toggle: toggles[0], button: nodes.find(n => n?.type === 'submit'),
       submit: () => nodes.find(n => n?.className === 'rd24-fields').onSubmit({preventDefault() {}})};
   };
 }
@@ -139,6 +139,44 @@ test('settings follow DSH while preserving a draft, validation, and pending Save
   lang.select('fr');
   assert.equal(render().form.lang, 'en');
   assert.ok(render().nodes.includes(english.settingsUnavailable));
+});
+
+test('Radiance limit works without a server address and validates before saving', async () => {
+  const source = {status: 'ready', writable: true, revision: 2, value: {ipAddress: '', port: 18089}};
+  const writes = [];
+  const render = settings(source, async (revision, value) => {
+    writes.push({revision, ...value});
+    Object.assign(source.value, value);
+    source.revision++;
+    return 'saved';
+  });
+  assert.equal(render().policy.checked, false);
+  assert.equal(render().policy.label, 'Custom subagent concurrency limit');
+  assert.equal(render().limit.disabled, true);
+  assert.equal(render().limit.value, '1');
+  const {nodes, limit} = render();
+  const note = nodes.find(n => n?.id === limit['aria-describedby']);
+  assert.ok(note && nodes.indexOf(note) > nodes.indexOf(limit));
+  assert.match(note.children[0], /0.*disable subagents/i);
+  const scope = nodes.find(n => n?.id === render().policy.describedBy);
+  assert.match(scope.children[0], /Radiance.*depth.*DSH/i);
+  assert.doesNotMatch(scope.children[0], /0/);
+  render().policy.onChange(true);
+  assert.equal(render().limit.disabled, false);
+  for (const value of ['', '-1', '1.2', '1e2', '9007199254740992']) {
+    render().limit.onChange({target: {value}});
+    await render().submit();
+    assert.equal(render().limit['aria-invalid'], true);
+  }
+  assert.equal(writes.length, 0);
+  render().limit.onChange({target: {value: '0'}});
+  await render().submit();
+  assert.deepEqual(writes[0], {revision: 2, limitSubagents: true, subagentLimit: 0});
+  render().policy.onChange(false);
+  await render().submit();
+  assert.deepEqual(writes[1], {revision: 3, limitSubagents: false, subagentLimit: 0});
+  source.writable = false;
+  assert.equal(render().policy.disabled, true);
 });
 
 test('legacy settings default off and a switch-only edit uses the existing Save action', async () => {

@@ -1,6 +1,6 @@
 {
   "name": "dsh-radiance-monitor",
-  "version": "0.2.12",
+  "version": "0.2.13",
   "type": "module",
   "description": "Native Radiance monitoring and optional model sync for DeepSeek Harness.",
   "exports": {

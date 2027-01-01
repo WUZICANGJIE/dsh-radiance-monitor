@@ -26,6 +26,10 @@ Reload DSH Web.
 
 Monitoring, sync and the `radiance` provider share `RADIANCE_API_KEY`. Replacing it affects other configurations using that reference. If an old route still points to another server, check and correct its address in model settings before saving the key.
 
+## Optional subagent limit
+
+Turn on **Custom subagent concurrency limit**, enter a per-session limit and click **Save**. Enter `0` to disable delegation, or switch the limit off to follow DSH settings. This applies only when the main model uses `radiance` and works without model sync. DSH’s own concurrency and depth limits still apply. Running tasks are not interrupted.
+
 ## Optional model sync
 
 Leave sync off if you only want to monitor the server. If you enable **Auto Sync Models** and click **Save**, DSH checks the catalog at startup, after connection changes or a key save here, and every 30 seconds thereafter, even with the dashboard closed.

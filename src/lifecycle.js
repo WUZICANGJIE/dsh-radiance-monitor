@@ -29,23 +29,27 @@ export function registerPanel(ctx, panel, t, Icon, components, config) {
   });
 }
 
-// Save the target and sync consent in one revision via native settings,
-// never via the read-only monitoring RPC.
-export async function saveAddress(form, revision, {ipAddress, port, autoSync = false}) {
+// Commit only edited groups, in one revision. Limiting delegation requires no endpoint.
+export async function saveAddress(form, revision, draft) {
   const before = form.getSnapshot();
   if (!before.writable || before.status !== 'ready' || revision == null) return 'notSaved';
   if (before.revision !== revision) return 'addressConflict';
-  if (typeof autoSync !== 'boolean') return 'notSaved';
-  if (autoSync && (typeof ipAddress !== 'string' || !ipAddress.trim() || !Number.isInteger(port))) return 'notSaved';
+  const {ipAddress, port, autoSync = false, limitSubagents, subagentLimit} = draft;
+  const changes = {};
+  if ('ipAddress' in draft || 'port' in draft || 'autoSync' in draft) {
+    if (typeof autoSync !== 'boolean' || typeof ipAddress !== 'string' || !ipAddress.trim() || !Number.isInteger(port)) return 'notSaved';
+    Object.assign(changes, {ipAddress, port, autoSync});
+  }
+  if ('limitSubagents' in draft || 'subagentLimit' in draft) {
+    if (typeof limitSubagents !== 'boolean' || !Number.isSafeInteger(subagentLimit) || subagentLimit < 0) return 'notSaved';
+    Object.assign(changes, {limitSubagents, subagentLimit});
+  }
+  const entries = Object.entries(changes);
+  if (!entries.length) return 'notSaved';
   try {
-    const ok = await form.mutate([
-      {op: 'set', path: ['ipAddress'], value: ipAddress},
-      {op: 'set', path: ['port'], value: port},
-      {op: 'set', path: ['autoSync'], value: autoSync},
-    ], revision);
+    const ok = await form.mutate(entries.map(([key, value]) => ({op: 'set', path: [key], value})), revision);
     const after = form.getSnapshot();
-    if (ok && after.status === 'ready' && after.value?.ipAddress === ipAddress &&
-        after.value?.port === port && after.value?.autoSync === autoSync) return 'saved';
+    if (ok && after.status === 'ready' && entries.every(([key, value]) => after.value?.[key] === value)) return 'saved';
     return after.revision !== revision ? 'addressConflict' : 'notSaved';
   } catch { return 'notSaved'; }
 }

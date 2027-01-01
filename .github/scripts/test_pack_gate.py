@@ -32,6 +32,7 @@ FILES = {
     "README.md": b"# test\n",
     "dist/catalog.js": b"export const catalog = {};\n",
     "dist/sync.js": b"export const sync = {};\n",
+    "dist/subagents.js": b"export function installSubagentLimit() {}\n",
     "dist/contract.js": b"export const contract = {};\n",
     "dist/client.js": b"console.log('client');\n",
     "cordis.patch.yml": b"patch: test\n",
