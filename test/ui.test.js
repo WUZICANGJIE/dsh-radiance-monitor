@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {PACKAGE, RANGES, SERVICE, descriptor, keyDescriptors, monitorOrigin, parseAddress} from '../src/contract.js';
+import {KEY_PATTERN, PACKAGE, RANGES, SERVICE, descriptor, keyDescriptors, monitorOrigin, parseAddress} from '../src/contract.js';
 import english from '../src/english.json' with {type: 'json'};
 import * as graphs from '../src/plot.js';
 import {panelResult, requestRows, watchHistory} from '../src/history.js';
@@ -60,7 +60,7 @@ function settings(source, save, t = key => english[key], access = () => true) {
   };
   const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
   const createPlugin = runInNewContext(client + '\ncreatePlugin', {
-    PACKAGE, SERVICE, descriptor, keyDescriptors, monitorOrigin, parseAddress, registerPanel() {},
+    KEY_PATTERN, PACKAGE, SERVICE, descriptor, keyDescriptors, monitorOrigin, parseAddress, registerPanel() {},
     mountMonitor(ctx, pkg, desc, mount) { mount({remote: {}, locale: {bind() {}}}); },
     registerSettings(ctx, pkg, panel, component) { Settings = component; },
   });
@@ -239,9 +239,9 @@ function monitor(display, translate, components, history) {
   const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
   let Monitor;
   const createPlugin = runInNewContext(client + '\ncreatePlugin', {
-    SERVICE, panelResult, watchHistory, document: Object.assign(new EventTarget(), {visibilityState: 'visible'}),
+    panelResult, watchHistory, document: Object.assign(new EventTarget(), {visibilityState: 'visible'}),
     window: Object.assign(new EventTarget(), {setInterval() {}, clearInterval() {}}),
-    ...graphs, PACKAGE, SERVICE, descriptor, keyDescriptors, monitorOrigin, RANGES, requestRows, registerSettings() {},
+    ...graphs, KEY_PATTERN, PACKAGE, SERVICE, descriptor, keyDescriptors, monitorOrigin, RANGES, requestRows, registerSettings() {},
     mountMonitor(ctx, pkg, desc, mount) { mount({remote: {}, locale: {bind: () => translate}}); },
     registerPanel(ctx, panel, t, icon, components) {
       Monitor = components({...ctx, remote: {[SERVICE]: {history}}}, t, new AbortController().signal);
@@ -604,20 +604,6 @@ test('empty, loading and retry states follow DSH, including the last good time r
   assertRetryNotice(nodes, '5 分钟 · 模型历史数据：Radiance 响应超时。每 2 秒重试一次。');
   lang.select('en');
   assertRetryNotice(contents(render()), '5m · Model history: Radiance took too long to respond. Retrying every 2s.');
-});
-
-test('model sparklines share one history scan but keep independent scales and gaps', () => {
-  const rows = [[0, 0, 0, 1, 3, 10, .1, null, 1], [1, 0, 0, null, 4, 5, .2, .6, 2], [2, 0, 0, 2, 4, 15, .8, .9, 0]];
-  let scans = 0;
-  const tracked = new Proxy(rows, {get(target, key) {
-    if (key === '0') scans++;
-    return target[key];
-  }});
-  const view = {id: 'test', start: 0, end: 300, service: {}, model: {draft: [], rows: tracked, kv_bytes_total: 20}};
-  const tree = renderMonitor(view, ['Dashboard', 'Workload', 'Speculation', 'Card', 'Stat', 'Meter', 'Spark']);
-  const paths = contents(tree).filter(n => n?.className === 'rd-spark').map(n => n.children[0].d);
-  assert.deepEqual(paths, [0, 0, 20, 1, 1, 0].map((max, i) => graphs.plot(rows, i + 3, 0, 300, 60, max).line));
-  assert.equal(scans, 1);
 });
 
 test('dashboard charts and sparklines share one model history scan', () => {

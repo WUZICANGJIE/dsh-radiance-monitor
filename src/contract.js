@@ -14,10 +14,13 @@ export function monitorOrigin(ipAddress, port) {
   return `http://${ipAddress}:${port}`;
 }
 
+const PORT_DIGITS = /^[1-9][0-9]{0,4}$/;
+export const KEY_PATTERN = /^[\x21-\x7e]+$/;
+
 export function parseAddress(ipText, portText) {
   const ipAddress = ipText.trim(), digits = portText.trim();
   if (!PRIVATE_IP.test(ipAddress)) return {error: 'invalidIp'};
-  if (!/^[1-9][0-9]{0,4}$/.test(digits) || Number(digits) > 65535) return {error: 'invalidPort'};
+  if (!PORT_DIGITS.test(digits) || Number(digits) > 65535) return {error: 'invalidPort'};
   return {ipAddress, port: Number(digits)};
 }
 export const RANGES = [60, 300, 900, 3600];
@@ -42,12 +45,13 @@ export const descriptor = {
 };
 
 function parseKeyInput(input) {
+  const value = typeof input?.value === 'string' ? input.value.trim() : '';
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 4 ||
       typeof input.origin !== 'string' || !Number.isSafeInteger(input.revision) || !Number.isSafeInteger(input.generation) ||
-      typeof input.value !== 'string' || !/^[\x21-\x7e]+$/.test(input.value.trim())) {
+      !KEY_PATTERN.test(value)) {
     throw new TypeError('Invalid credential request');
   }
-  return {origin: input.origin, revision: input.revision, generation: input.generation, value: input.value.trim()};
+  return {origin: input.origin, revision: input.revision, generation: input.generation, value};
 }
 
 export const keyDescriptors = [

@@ -83,8 +83,8 @@
 @media (min-width: 768px) {
   .dsh-radiance-monitor .rd-back {display: none}
 }
-.dsh-radiance-monitor :is(.rd-muted,.rd-summary,.rd-time,.rd-sub,.rd-version,.rd-readout,.rd-loading) {color: var(--rd-muted)}
-.dsh-radiance-monitor :is(.rd-status,.rd-time,.rd-version,.rd-sub,.rd-summary,.rd-readout,.rd-requests) {font-size: 12px}
+.dsh-radiance-monitor :is(.rd-muted,.rd-summary,.rd-sub,.rd-version,.rd-readout,.rd-loading) {color: var(--rd-muted)}
+.dsh-radiance-monitor :is(.rd-status,.rd-version,.rd-sub,.rd-summary,.rd-readout,.rd-requests) {font-size: 12px}
 .dsh-radiance-monitor .rd-status {gap: 6px; color: var(--rd-muted); white-space: nowrap; justify-content: flex-end}
 .dsh-radiance-monitor .rd-dot {display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--rd-series)}
 .dsh-radiance-monitor .rd-actions {gap: 16px}

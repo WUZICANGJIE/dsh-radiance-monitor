@@ -36,7 +36,7 @@ test('rolling updates clip and replace the cursor without re-processing old time
   const next = sample(302);
   next.model.rows = [[300, null], [301, 2], [301, 3], [302, 4]];
   const {rows} = mergeHistory(previous, next, 300).model;
-  assert.ok(reads <= previous.model.rows.length + 2, `${reads} timestamp reads`);
+  assert.ok(reads <= 20, `${reads} timestamp reads`);
   assert.deepEqual(rows, [...previous.model.rows.slice(2, -1), [300, null], [301, 3], [302, 4]]);
   assert.deepEqual(previous.model.rows.at(-1), [300, 1]);
 });

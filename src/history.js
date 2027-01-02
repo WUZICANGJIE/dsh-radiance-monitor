@@ -1,21 +1,43 @@
 // The lifetime of all samples, cursors and timers is one mounted page effect.
-function mergeRows(old, fresh, start) {
-  // Polls normally append in time order, possibly repeating the cursor.
-  // Keep the last value at each timestamp without mutating the displayed frame.
-  const rows = new Array(old.length + fresh.length);
-  let size = 0, last;
-  for (const batch of [old, fresh]) {
-    for (const row of batch) {
-      const at = row[0];
-      if (!(at >= start)) continue;
-      if (at < last) return mergeUnsorted(old, fresh, start);
-      if (at === last) size--;
-      rows[size++] = row;
-      last = at;
-    }
+function firstAtOrAfter(rows, start) {
+  let lo = 0, hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid][0] < start) lo = mid + 1;
+    else hi = mid;
   }
-  rows.length = size;
-  return size > 20000 ? rows.slice(-20000) : rows;
+  return lo;
+}
+
+function mergeRows(old, fresh, start) {
+  // Previous rows come from mergeRows and are already time-ordered.
+  // Clip expired samples with binary search and append the fresh delta
+  // without mutating the displayed frame.
+  let lo = old.length ? firstAtOrAfter(old, start) : 0;
+  let oldEnd = old.length;
+  let last = lo < oldEnd ? old[oldEnd - 1][0] : -Infinity;
+  const tail = [];
+  for (let i = 0; i < fresh.length; i++) {
+    const row = fresh[i];
+    const at = row[0];
+    if (!(at >= start)) continue;
+    if (at < last) return mergeUnsorted(old, fresh, start);
+    if (at === last) {
+      if (tail.length) tail[tail.length - 1] = row;
+      else { oldEnd--; tail.push(row); }
+    } else tail.push(row);
+    last = at;
+  }
+  const total = (oldEnd - lo) + tail.length;
+  if (total > 20000) {
+    if (tail.length >= 20000) return tail.slice(-20000);
+    lo += total - 20000;
+  }
+  if (!tail.length && lo === 0 && oldEnd === old.length) return old;
+  if (lo >= oldEnd) return tail;
+  const rows = old.slice(lo, oldEnd);
+  for (let i = 0; i < tail.length; i++) rows.push(tail[i]);
+  return rows;
 }
 
 function mergeUnsorted(old, fresh, start) {
@@ -26,14 +48,29 @@ function mergeUnsorted(old, fresh, start) {
   return [...unique.values()].sort((a, b) => a[0] - b[0]).slice(-20000);
 }
 
+function sameCardOrder(a, b) {
+  const left = a ?? [], right = b ?? [];
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) if (left[i].card !== right[i].card) return false;
+  return true;
+}
+
+function mergeRecent(oldRecent, freshRecent, start) {
+  if (freshRecent === null) return null;
+  if (!oldRecent?.length && !freshRecent?.length) return [];
+  const completed = new Map();
+  if (oldRecent) for (const r of oldRecent) if (r.at >= start) completed.set(`${r.at}:${r.id}`, r);
+  if (freshRecent) for (const r of freshRecent) if (r.at >= start) completed.set(`${r.at}:${r.id}`, r);
+  return [...completed.values()].sort((a, b) => b.at - a.at).slice(0, 10);
+}
+
 export function mergeHistory(previous, next, range) {
   const {service, model} = next;
   const previousService = previous?.service;
   const previousModel = previous?.model;
   const reset = previous && (next.now < previous.now || next.now - previous.now >= range ||
     (service.uptime != null && previousService.uptime != null && service.uptime < previousService.uptime));
-  const sameCards = (service.cards ?? []).map(c => c.card).join() ===
-    (previousService?.cards ?? []).map(c => c.card).join();
+  const sameCards = sameCardOrder(service.cards, previousService?.cards);
   const sameModel = !reset && previousModel && next.id === previous.id &&
     (!model?.started_at || !previousModel.started_at || previousModel.started_at === model.started_at);
   const end = Math.max(next.now, service.rows.at(-1)?.[0] ?? 0, model?.rows.at(-1)?.[0] ?? 0);
@@ -44,13 +81,9 @@ export function mergeHistory(previous, next, range) {
   };
   if (model) {
     const history = sameModel ? previousModel : null;
-    const completed = new Map();
-    for (const r of [...history?.recent ?? [], ...model.recent ?? []]) {
-      if (r.at >= start) completed.set(`${r.at}:${r.id}`, r);
-    }
     joined.model = {
       ...model, rows: mergeRows(history?.rows ?? [], model.rows, start),
-      recent: model.recent === null ? null : [...completed.values()].sort((a, b) => b.at - a.at).slice(0, 10),
+      recent: mergeRecent(history?.recent, model.recent, start),
     };
   }
   return joined;
@@ -168,16 +201,24 @@ export function watchHistory({doc, win, range, model, request, publish, lifetime
   return dispose;
 }
 
+const DONE_STATES = new Set(['done', 'finished', 'cancelled', 'failed']);
+
 export function requestRows(model) {
   const live = model?.requests ?? [];
-  const done = new Set(['done', 'finished', 'cancelled', 'failed']);
-  const active = live.filter(r => !done.has(r.state));
-  const justFinished = live.filter(r => done.has(r.state));
   const recent = model?.recent ?? [];
-  const ids = new Set(live.map(r => r.id).filter(id => id !== null));
-  const completed = [
-    ...justFinished.map(r => ({...r, at: recent.find(h => h.id !== null && r.id === h.id)?.at ?? null})),
-    ...recent.filter(r => !ids.has(r.id)),
-  ].slice(0, 6);
+  const active = [], completed = [];
+  const ids = live.length ? new Set() : null;
+  for (const r of live) {
+    if (r.id !== null) ids.add(r.id);
+    if (!DONE_STATES.has(r.state)) active.push(r);
+    else if (completed.length < 6) {
+      const match = r.id !== null ? recent.find(h => h.id === r.id) : null;
+      completed.push({...r, at: match?.at ?? null});
+    }
+  }
+  for (const r of recent) {
+    if (completed.length >= 6) break;
+    if (!ids?.has(r.id)) completed.push(r);
+  }
   return {active, completed};
 }

@@ -2,7 +2,7 @@ import Schema from '@deepseek-ai/schemastery';
 import {installSubagentLimit} from './subagents.js';
 import {chatSupport, mapModels} from './catalog.js';
 import {KEY_REF, canShareKey, watchModels} from './sync.js';
-import {PACKAGE, SERVICE, DEFAULT_IP, DEFAULT_PORT, PRIVATE_IP, monitorOrigin, descriptor, keyDescriptors} from './contract.js';
+import {PACKAGE, SERVICE, DEFAULT_IP, DEFAULT_PORT, PRIVATE_IP, KEY_PATTERN, monitorOrigin, descriptor, keyDescriptors} from './contract.js';
 
 export const inject = ['credentials', 'typert'];
 export const Config = Schema.object({
@@ -16,9 +16,25 @@ export const Config = Schema.object({
 const number = n => Number.isFinite(n) && n >= 0 ? n : null;
 const list = value => Array.isArray(value) ? value : [];
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const fields = (obj, names) => Object.fromEntries(names.map(k => [k, number(obj?.[k])]));
+function fields(obj, names) {
+  const out = {};
+  for (let i = 0; i < names.length; i++) out[names[i]] = number(obj?.[names[i]]);
+  return out;
+}
 const failure = reason => ({error: reason});
 const MAX_BODY = 32 * 1024 * 1024;
+const REQUEST_ID = /^\d{1,24}$/;
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+const REQUEST_STATES = new Set(['waiting', 'queued', 'prefill', 'decode', 'running', 'done', 'finished', 'cancelled', 'failed']);
+const ENV_KEY_SOURCES = new Set(['env', 'project-env', 'user-env']);
+const MODEL_FIELDS = ['in_flight', 'waiting', 'max_num_seqs'];
+const CARD_FIELDS = ['card', 'vram_bytes', 'free_bytes', 'busy', 'temp_c', 'power_w'];
+const HOST_FIELDS = ['held_bytes', 'budget_bytes'];
+const LIVE_FIELDS = ['started_at', 'decode_tps', 'prefill_tps', 'running', 'waiting', 'max_num_seqs',
+  'kv_bytes_used', 'kv_bytes_total', 'kv_tokens_used', 'kv_tokens_total', 'kv_tokens_cached',
+  'prefix_hit_rate', 'draft_accept'];
+const DRAFT_FIELDS = ['accepted', 'reached', 'rate'];
+const MODEL_SERIES = ['decode', 'prefill', 'running', 'waiting', 'kvUsed', 'hit', 'accept', 'tokStep'];
 
 // A bounded, non-redirecting GET. Never forward provider headers, response
 // bodies, exception messages, or arbitrary strings into the RPC result.
@@ -53,7 +69,10 @@ async function getJSON(url, key, signal) {
       if (bytes > MAX_BODY) return failure('invalid');
       chunks.push(chunk);
     }
-    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const raw = chunks.length === 1
+      ? Buffer.from(chunks[0].buffer, chunks[0].byteOffset, chunks[0].byteLength).toString('utf8')
+      : Buffer.concat(chunks, bytes).toString('utf8');
+    const data = JSON.parse(raw);
     return {data};
   } catch {
     return failure(signal.aborted ? 'timeout' : response ? 'invalid' : 'offline');
@@ -64,13 +83,21 @@ async function getJSON(url, key, signal) {
 // position; filtering a column on its own would shift the rest of the samples.
 function series(data, names, since, now) {
   const t = list(data.t);
-  const columns = names.map(k => list(data.c?.[k]));
+  const limit = now + 30;
+  if (!t.length || since > limit) return [];
+  const width = names.length;
+  const columns = new Array(width);
+  for (let j = 0; j < width; j++) columns[j] = list(data.c?.[names[j]]);
   const rows = [];
   for (let i = Math.max(0, t.length - 20000); i < t.length; i++) {
-    if (Number.isFinite(t[i]) && t[i] >= since && t[i] <= now + 30) {
-      const row = new Array(columns.length + 1);
-      row[0] = t[i];
-      for (let j = 0; j < columns.length; j++) row[j + 1] = number(columns[j][i]);
+    const at = t[i];
+    if (Number.isFinite(at) && at >= since && at <= limit) {
+      const row = new Array(width + 1);
+      row[0] = at;
+      for (let j = 0; j < width; j++) {
+        const value = columns[j][i];
+        row[j + 1] = Number.isFinite(value) && value >= 0 ? value : null;
+      }
       rows.push(row);
     }
   }
@@ -81,16 +108,16 @@ function serviceInfo(data, text, since, now) {
   const live = data.live;
   const models = list(live?.models).filter(record).map(m => ({
     id: text(m.id), state: text(m.state, 32), pinned: typeof m.pinned === 'boolean' ? m.pinned : null,
-    ...fields(m, ['in_flight', 'waiting', 'max_num_seqs']),
+    ...fields(m, MODEL_FIELDS),
   }));
   const cards = list(live?.cards).filter(record).map(c => ({
-    ...fields(c, ['card', 'vram_bytes', 'free_bytes', 'busy', 'temp_c', 'power_w']),
+    ...fields(c, CARD_FIELDS),
     name: text(c.name, 128),
   }));
   const names = cards.map(c => Number.isSafeInteger(c.card) ? 'busy' + c.card : '');
   return {
     version: text(live?.version, 40), uptime: number(live?.uptime_s),
-    host: fields(live?.host, ['held_bytes', 'budget_bytes']),
+    host: fields(live?.host, HOST_FIELDS),
     cards: Array.isArray(live?.cards) ? cards : null,
     models: Array.isArray(live?.models) ? models : null,
     rows: series(data, names, since, now),
@@ -100,23 +127,25 @@ function serviceInfo(data, text, since, now) {
 function requestInfo(row, live, text) {
   // Only numerical request identifiers. No prompts, file paths, job payloads,
   // or untrusted request metadata are part of this interface.
-  const id = /^\d{1,24}$/.test(String(row.id)) ? text(String(row.id), 24) : null;
-  const state = ['waiting', 'queued', 'prefill', 'decode', 'running', 'done', 'finished', 'cancelled', 'failed'].includes(row.state)
-    ? row.state : null;
+  const rawId = String(row.id);
+  const id = REQUEST_ID.test(rawId) ? text(rawId, 24) : null;
+  const state = REQUEST_STATES.has(row.state) ? row.state : null;
+  const at = !live ? number(row.at) : null;
   return {id, tps: number(row.tps), state: live ? state : 'done',
-    at: !live && number(row.at) !== null ? row.at / 1000 : null};
+    at: at !== null ? at / 1000 : null};
 }
 
 // Keep a stable top ten even for unordered replies. Project only the winners.
 function recentRequests(rows, text, since, now) {
   const latest = [];
+  const minMs = since * 1000, maxMs = (now + 30) * 1000;
   for (const row of list(rows)) {
-    if (!record(row) || number(row.at) === null) continue;
-    const at = row.at / 1000;
-    if (at < since || at > now + 30) continue;
+    if (!record(row)) continue;
+    const at = number(row.at);
+    if (at === null || at < minMs || at > maxMs) continue;
+    if (latest.length === 10 && at <= latest[9].at) continue;
     let i = latest.length;
-    while (i > 0 && latest[i - 1].at / 1000 < at) i--;
-    if (i === 10) continue;
+    while (i > 0 && latest[i - 1].at < at) i--;
     if (latest.length === 10) latest.pop();
     latest.splice(i, 0, row);
   }
@@ -128,20 +157,18 @@ function modelInfo(data, text, since, now) {
   const requests = list(live?.requests).filter(record).map(r => requestInfo(r, true, text));
   const recent = recentRequests(data.requests, text, since, now);
   return {
-    ...fields(live, ['started_at', 'decode_tps', 'prefill_tps', 'running', 'waiting', 'max_num_seqs',
-      'kv_bytes_used', 'kv_bytes_total', 'kv_tokens_used', 'kv_tokens_total', 'kv_tokens_cached',
-      'prefix_hit_rate', 'draft_accept']),
+    ...fields(live, LIVE_FIELDS),
     requests: Array.isArray(live?.requests) ? requests : null,
     recent: Array.isArray(data.requests) ? recent : null,
-    draft: list(live?.draft_positions).map(p => fields(p, ['accepted', 'reached', 'rate'])),
-    rows: series(data, ['decode', 'prefill', 'running', 'waiting', 'kvUsed', 'hit', 'accept', 'tokStep'], since, now),
+    draft: list(live?.draft_positions).map(p => fields(p, DRAFT_FIELDS)),
+    rows: series(data, MODEL_SERIES, since, now),
   };
 }
 
 async function resolveKey(credentials) {
   try {
     const key = (await credentials.resolve(KEY_REF))?.value?.trim();
-    return key && /^[\x21-\x7e]+$/.test(key) ? key : null;
+    return key && KEY_PATTERN.test(key) ? key : null;
   } catch { return null; }
 }
 
@@ -154,17 +181,31 @@ async function loadCatalog(credentials, origin, lifetime, previous) {
   // A cold card may omit limits or supported efforts. Never probe /props:
   // that would load a model just to fill a dropdown.
   const cards = list(listing.data?.data);
-  const incomplete = row => chatSupport(row) === undefined || row?.state === 'cold' ||
-    !row?.max_model_len || (row.capabilities?.reasoning && !Array.isArray(row.capabilities.reasoning_efforts));
+  const unclassified = [];
+  let needFleet = false;
+  for (const row of cards) {
+    if (chatSupport(row) === undefined) {
+      unclassified.push(row);
+      needFleet = true;
+    } else if (row?.state === 'cold' || !row?.max_model_len ||
+        (row.capabilities?.reasoning && !Array.isArray(row.capabilities.reasoning_efforts))) {
+      needFleet = true;
+    }
+  }
   let fleet;
-  if (cards.some(incomplete)) {
+  if (needFleet) {
     const result = await getJSON(new URL('/admin/fleet', origin), key, signal);
     fleet = result.data;
     // If Fleet is the only source of chat eligibility, a failed/partial
     // response must not turn a vector or audio model into a chat route.
-    const known = new Set(list(fleet?.models).filter(row => chatSupport(row) !== undefined).map(row => row?.id));
-    if (cards.some(row => chatSupport(row) === undefined && !known.has(row?.id))) {
-      throw new Error('missing Fleet classification');
+    if (unclassified.length) {
+      const known = new Set();
+      for (const row of list(fleet?.models)) {
+        if (chatSupport(row) !== undefined) known.add(row?.id);
+      }
+      if (unclassified.some(row => !known.has(row?.id))) {
+        throw new Error('missing Fleet classification');
+      }
     }
   }
   const models = mapModels(listing.data, fleet, previous);
@@ -176,17 +217,21 @@ async function readHistory(origin, credentials, query, signal) {
   const key = await resolveKey(credentials);
   if (!key) return failure('credential');
   const text = (s, max = 256) => typeof s === 'string' && s.length > 0 && s.length <= max &&
-    !/[\x00-\x1f\x7f]/.test(s) && !s.includes(key) ? s : null;
+    !CONTROL_CHARS.test(s) && !s.includes(key) ? s : null;
   const now = Date.now() / 1000;
   const from = cursor => cursor && cursor <= now + 30 ? Math.max(now - query.range, cursor) : now - query.range;
   const serviceSince = from(query.serviceSince);
   const root = await getHistory(origin, key, serviceSince, null, signal);
   if (root.error) return root;
   const service = serviceInfo(root.data, text, serviceSince, now);
-  const resident = list(service.models).filter(m => m.state === 'resident' && m.id !== null);
   // Selection is an equality match against the CURRENT service snapshot. No
   // client-provided string is used to construct a model URL.
-  const selected = resident.find(m => m.id === query.model) ?? resident[0];
+  let selected;
+  for (const m of list(service.models)) {
+    if (m.state !== 'resident' || m.id === null) continue;
+    if (m.id === query.model) { selected = m; break; }
+    selected ??= m;
+  }
   const result = {now, origin, service, id: selected?.id ?? null, model: null};
   if (!selected || signal.aborted) return result;
   const modelSince = from(selected.id === query.model ? query.modelSince : null);
@@ -202,7 +247,7 @@ function keyState(info) {
   if (info.configured === false) return 'keyMissing';
   if (info.configured !== true) return 'keyReadOnly';
   if (info.source === 'file') return 'keyStored';
-  return ['env', 'project-env', 'user-env'].includes(info.source) ? 'keyEnvironment' : 'keyReadOnly';
+  return ENV_KEY_SOURCES.has(info.source) ? 'keyEnvironment' : 'keyReadOnly';
 }
 
 export function apply(ctx, config = Config({})) {

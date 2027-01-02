@@ -19,10 +19,13 @@ function monitorOrigin(ipAddress, port) {
   return `http://${ipAddress}:${port}`;
 }
 
+const PORT_DIGITS = /^[1-9][0-9]{0,4}$/;
+const KEY_PATTERN = /^[\x21-\x7e]+$/;
+
 function parseAddress(ipText, portText) {
   const ipAddress = ipText.trim(), digits = portText.trim();
   if (!PRIVATE_IP.test(ipAddress)) return {error: 'invalidIp'};
-  if (!/^[1-9][0-9]{0,4}$/.test(digits) || Number(digits) > 65535) return {error: 'invalidPort'};
+  if (!PORT_DIGITS.test(digits) || Number(digits) > 65535) return {error: 'invalidPort'};
   return {ipAddress, port: Number(digits)};
 }
 const RANGES = [60, 300, 900, 3600];
@@ -47,12 +50,13 @@ const descriptor = {
 };
 
 function parseKeyInput(input) {
+  const value = typeof input?.value === 'string' ? input.value.trim() : '';
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 4 ||
       typeof input.origin !== 'string' || !Number.isSafeInteger(input.revision) || !Number.isSafeInteger(input.generation) ||
-      typeof input.value !== 'string' || !/^[\x21-\x7e]+$/.test(input.value.trim())) {
+      !KEY_PATTERN.test(value)) {
     throw new TypeError('Invalid credential request');
   }
-  return {origin: input.origin, revision: input.revision, generation: input.generation, value: input.value.trim()};
+  return {origin: input.origin, revision: input.revision, generation: input.generation, value};
 }
 
 const keyDescriptors = [
@@ -65,23 +69,45 @@ const keyDescriptors = [
 ];
 
 // The lifetime of all samples, cursors and timers is one mounted page effect.
-function mergeRows(old, fresh, start) {
-  // Polls normally append in time order, possibly repeating the cursor.
-  // Keep the last value at each timestamp without mutating the displayed frame.
-  const rows = new Array(old.length + fresh.length);
-  let size = 0, last;
-  for (const batch of [old, fresh]) {
-    for (const row of batch) {
-      const at = row[0];
-      if (!(at >= start)) continue;
-      if (at < last) return mergeUnsorted(old, fresh, start);
-      if (at === last) size--;
-      rows[size++] = row;
-      last = at;
-    }
+function firstAtOrAfter(rows, start) {
+  let lo = 0, hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid][0] < start) lo = mid + 1;
+    else hi = mid;
   }
-  rows.length = size;
-  return size > 20000 ? rows.slice(-20000) : rows;
+  return lo;
+}
+
+function mergeRows(old, fresh, start) {
+  // Previous rows come from mergeRows and are already time-ordered.
+  // Clip expired samples with binary search and append the fresh delta
+  // without mutating the displayed frame.
+  let lo = old.length ? firstAtOrAfter(old, start) : 0;
+  let oldEnd = old.length;
+  let last = lo < oldEnd ? old[oldEnd - 1][0] : -Infinity;
+  const tail = [];
+  for (let i = 0; i < fresh.length; i++) {
+    const row = fresh[i];
+    const at = row[0];
+    if (!(at >= start)) continue;
+    if (at < last) return mergeUnsorted(old, fresh, start);
+    if (at === last) {
+      if (tail.length) tail[tail.length - 1] = row;
+      else { oldEnd--; tail.push(row); }
+    } else tail.push(row);
+    last = at;
+  }
+  const total = (oldEnd - lo) + tail.length;
+  if (total > 20000) {
+    if (tail.length >= 20000) return tail.slice(-20000);
+    lo += total - 20000;
+  }
+  if (!tail.length && lo === 0 && oldEnd === old.length) return old;
+  if (lo >= oldEnd) return tail;
+  const rows = old.slice(lo, oldEnd);
+  for (let i = 0; i < tail.length; i++) rows.push(tail[i]);
+  return rows;
 }
 
 function mergeUnsorted(old, fresh, start) {
@@ -92,14 +118,29 @@ function mergeUnsorted(old, fresh, start) {
   return [...unique.values()].sort((a, b) => a[0] - b[0]).slice(-20000);
 }
 
+function sameCardOrder(a, b) {
+  const left = a ?? [], right = b ?? [];
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) if (left[i].card !== right[i].card) return false;
+  return true;
+}
+
+function mergeRecent(oldRecent, freshRecent, start) {
+  if (freshRecent === null) return null;
+  if (!oldRecent?.length && !freshRecent?.length) return [];
+  const completed = new Map();
+  if (oldRecent) for (const r of oldRecent) if (r.at >= start) completed.set(`${r.at}:${r.id}`, r);
+  if (freshRecent) for (const r of freshRecent) if (r.at >= start) completed.set(`${r.at}:${r.id}`, r);
+  return [...completed.values()].sort((a, b) => b.at - a.at).slice(0, 10);
+}
+
 function mergeHistory(previous, next, range) {
   const {service, model} = next;
   const previousService = previous?.service;
   const previousModel = previous?.model;
   const reset = previous && (next.now < previous.now || next.now - previous.now >= range ||
     (service.uptime != null && previousService.uptime != null && service.uptime < previousService.uptime));
-  const sameCards = (service.cards ?? []).map(c => c.card).join() ===
-    (previousService?.cards ?? []).map(c => c.card).join();
+  const sameCards = sameCardOrder(service.cards, previousService?.cards);
   const sameModel = !reset && previousModel && next.id === previous.id &&
     (!model?.started_at || !previousModel.started_at || previousModel.started_at === model.started_at);
   const end = Math.max(next.now, service.rows.at(-1)?.[0] ?? 0, model?.rows.at(-1)?.[0] ?? 0);
@@ -110,13 +151,9 @@ function mergeHistory(previous, next, range) {
   };
   if (model) {
     const history = sameModel ? previousModel : null;
-    const completed = new Map();
-    for (const r of [...history?.recent ?? [], ...model.recent ?? []]) {
-      if (r.at >= start) completed.set(`${r.at}:${r.id}`, r);
-    }
     joined.model = {
       ...model, rows: mergeRows(history?.rows ?? [], model.rows, start),
-      recent: model.recent === null ? null : [...completed.values()].sort((a, b) => b.at - a.at).slice(0, 10),
+      recent: mergeRecent(history?.recent, model.recent, start),
     };
   }
   return joined;
@@ -234,17 +271,25 @@ function watchHistory({doc, win, range, model, request, publish, lifetime, origi
   return dispose;
 }
 
+const DONE_STATES = new Set(['done', 'finished', 'cancelled', 'failed']);
+
 function requestRows(model) {
   const live = model?.requests ?? [];
-  const done = new Set(['done', 'finished', 'cancelled', 'failed']);
-  const active = live.filter(r => !done.has(r.state));
-  const justFinished = live.filter(r => done.has(r.state));
   const recent = model?.recent ?? [];
-  const ids = new Set(live.map(r => r.id).filter(id => id !== null));
-  const completed = [
-    ...justFinished.map(r => ({...r, at: recent.find(h => h.id !== null && r.id === h.id)?.at ?? null})),
-    ...recent.filter(r => !ids.has(r.id)),
-  ].slice(0, 6);
+  const active = [], completed = [];
+  const ids = live.length ? new Set() : null;
+  for (const r of live) {
+    if (r.id !== null) ids.add(r.id);
+    if (!DONE_STATES.has(r.state)) active.push(r);
+    else if (completed.length < 6) {
+      const match = r.id !== null ? recent.find(h => h.id === r.id) : null;
+      completed.push({...r, at: match?.at ?? null});
+    }
+  }
+  for (const r of recent) {
+    if (completed.length >= 6) break;
+    if (!ids?.has(r.id)) completed.push(r);
+  }
   return {active, completed};
 }
 
@@ -260,92 +305,121 @@ function sparklines(rows, firstColumn, start, end, maxima) {
   })));
 }
 
+const round2 = n => Math.round(n * 100) / 100;
+
+function pushPoint(segment, index, row) {
+  // Keep both ends of each flat run, never bridge gaps.
+  const n = segment.length;
+  if (n > 1) {
+    const value = row[index];
+    if (segment[n - 2][index] === value && segment[n - 1][index] === value) {
+      segment[n - 1] = row;
+      return;
+    }
+  }
+  segment.push(row);
+}
+
+function flushSeries(s) {
+  const {first, last, segment, index} = s;
+  if (!first) return;
+  s.first = null;
+  if (first === last) {
+    pushPoint(segment, index, first);
+    return;
+  }
+  const {low, high} = s;
+  pushPoint(segment, index, first);
+  const hasLow = low !== first && low !== last;
+  const hasHigh = high !== first && high !== last && high !== low;
+  if (hasLow && hasHigh) {
+    if (low[0] <= high[0]) {
+      pushPoint(segment, index, low);
+      pushPoint(segment, index, high);
+    } else {
+      pushPoint(segment, index, high);
+      pushPoint(segment, index, low);
+    }
+  } else if (hasLow) pushPoint(segment, index, low);
+  else if (hasHigh) pushPoint(segment, index, high);
+  pushPoint(segment, index, last);
+}
+
+function splitSeries(s) {
+  flushSeries(s);
+  s.bucket = -1;
+  if (s.segment.length) {
+    s.segments.push(s.segment);
+    s.segment = [];
+  }
+}
+
 // Dashboard charts share a time axis but keep independent scales and gaps.
 function plotSeries(rows, start, end, specs) {
+  const span = end - start;
   const series = specs.map(({index, buckets, fixedMax = 0, spark = false}) => ({
     index, buckets, fixedMax, spark, peak: 0, sum: 0, count: 0,
-    bucket: null, first: null, low: null, high: null, last: null, segments: [], segment: [],
+    bucket: -1, first: null, low: null, high: null, last: null,
+    lowVal: 0, highVal: 0, segments: [], segment: [],
   }));
-  // At most four distinct points. Reuse the same small buffer across buckets.
-  const points = [];
-  let size = 0;
-  function include(row) {
-    for (let i = 0; i < size; i++) if (points[i] === row) return;
-    let i = size++;
-    while (i && points[i - 1][0] > row[0]) {
-      points[i] = points[i - 1];
-      i--;
-    }
-    points[i] = row;
-  }
-  function flush(s) {
-    if (!s.first) return;
-    const {segment, index} = s;
-    size = 0;
-    include(s.first);
-    include(s.low);
-    include(s.high);
-    include(s.last);
-    for (let i = 0; i < size; i++) {
-      const row = points[i];
-      // Keep both ends of each flat run, never bridge gaps.
-      const n = segment.length;
-      if (n > 1 && segment[n - 2][index] === row[index] && segment[n - 1][index] === row[index]) {
-        segment[n - 1] = row;
-      } else segment.push(row);
-    }
-    s.first = null;
-  }
-  function split(s) {
-    flush(s);
-    if (s.segment.length) {
-      s.segments.push(s.segment);
-      s.segment = [];
-    }
-  }
-  let lastTime = null;
-  for (const row of rows) {
-    const at = row[0];
-    if (at < start || at > end) continue;
-    const gap = lastTime !== null && at - lastTime > 3;
-    lastTime = at;
-    const progress = (at - start) / (end - start);
-    for (const s of series) {
-      const value = row[s.index];
-      if (!Number.isFinite(value)) {
-        if (s.first) split(s);
-        continue;
+  const count = series.length;
+  if (span > 0) {
+    let lastTime = NaN;
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r];
+      const at = row[0];
+      if (at < start || at > end) continue;
+      const gap = at - lastTime > 3;
+      lastTime = at;
+      const progress = (at - start) / span;
+      for (let i = 0; i < count; i++) {
+        const s = series[i];
+        const value = row[s.index];
+        if (!Number.isFinite(value)) {
+          if (s.first) splitSeries(s);
+          continue;
+        }
+        if (gap && s.first) splitSeries(s);
+        if (!s.spark) {
+          s.count++;
+          s.sum += value;
+        }
+        if (value > s.peak) s.peak = value;
+        const bucket = (progress * s.buckets) | 0;
+        if (s.bucket !== bucket) {
+          if (s.first) flushSeries(s);
+          s.bucket = bucket;
+          s.first = s.low = s.high = s.last = row;
+          s.lowVal = s.highVal = value;
+        } else {
+          s.last = row;
+          if (value < s.lowVal) { s.low = row; s.lowVal = value; }
+          if (value > s.highVal) { s.high = row; s.highVal = value; }
+        }
       }
-      if (gap) split(s);
-      if (!s.spark) {
-        s.count++;
-        s.sum += value;
-      }
-      if (!s.spark || !s.fixedMax) s.peak = Math.max(s.peak, value);
-      const bucket = Math.floor(progress * s.buckets);
-      if (!s.first || s.bucket !== bucket) {
-        flush(s);
-        s.bucket = bucket;
-        s.first = s.low = s.high = row;
-      }
-      s.last = row;
-      if (value < s.low[s.index]) s.low = row;
-      if (value > s.high[s.index]) s.high = row;
     }
   }
+  const xScale = 1000 / span;
   return series.map(s => {
-    split(s);
+    splitSeries(s);
     const {index, segments, count, sum, fixedMax, spark} = s;
     const peak = spark || count ? s.peak : null;
-    const unit = 10 ** (Math.floor(Math.log10(peak || 1)) - 1);
-    const max = fixedMax || Math.max(1, Math.ceil(peak / unit / 2) * unit * 2);
-    const x = at => +(1000 * (at - start) / (end - start)).toFixed(2);
-    const y = n => +(100 - Math.min(1, n / max) * 100).toFixed(2);
+    if (spark && !segments.length) return '';
+    let max = fixedMax;
+    if (!max) {
+      const unit = 10 ** (Math.floor(Math.log10(peak || 1)) - 1);
+      max = Math.max(1, Math.ceil(peak / unit / 2) * unit * 2);
+    }
+    const x = at => round2((at - start) * xScale);
+    const y = n => round2(100 - Math.min(1, n / max) * 100);
     let line = '', area = '';
-    for (const points of segments) {
-      const path = 'M' + points.map(r => `${x(r[0])},${y(r[index])}`).join('L');
-      line += points.length === 1 ? path + 'h0.1' : path;
-      if (!spark) area += `${path}V100H${x(points[0][0])}Z`;
+    for (let si = 0; si < segments.length; si++) {
+      const pts = segments[si];
+      const x0 = x(pts[0][0]);
+      let path = `M${x0},${y(pts[0][index])}`;
+      for (let pi = 1; pi < pts.length; pi++) path += `L${x(pts[pi][0])},${y(pts[pi][index])}`;
+      line += pts.length === 1 ? path + 'h0.1' : path;
+      if (!spark) area += `${path}V100H${x0}Z`;
     }
     return spark ? line : {line, area, peak, max, mean: count ? sum / count : null, x, y};
   });
@@ -480,20 +554,23 @@ function createPlugin(React, css, labels, {
   const {useState, useMemo, useEffect, useId} = React;
   const panel = PACKAGE + ':radiance';
   const stamp = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit', second: '2-digit'});
-  const time = n => stamp.format(new Date(n * 1000));
+  const time = n => stamp.format(n * 1000);
   const decimals = new Intl.NumberFormat('en-US', {maximumFractionDigits: 1});
   const tenths = new Intl.NumberFormat('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1});
   const compact = locale => new Intl.NumberFormat(locale, {notation: 'compact', maximumFractionDigits: 1});
   const small = {en: compact('en-US'), 'zh-CN': compact('zh-CN')};
   const binary = 1024 ** 3;
   const valid = Number.isFinite;
+  const CHART_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'End', 'Home', 'Escape']);
+  const SPEC_HEADERS = ['position', 'accepted', 'rate'];
+  const MODEL_HEADERS = ['model', 'state', 'inFlight', 'waiting', 'limit'];
   const wrap = (className, ...children) => h('div', {className}, ...children);
   const span = (className, ...children) => h('span', {className}, ...children);
-  const pathIcon = (d, size = 16) => h('svg', {width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-    strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true}, h('path', {d}));
 
-  function Icon({size}) {
-    return pathIcon('M5 4h14a2.5 2.5 0 0 1 2.5 2.5v11A2.5 2.5 0 0 1 19 20H5a2.5 2.5 0 0 1-2.5-2.5v-11A2.5 2.5 0 0 1 5 4ZM5.5 13H8l2.5-5 3 8 2.5-5 1 2h1.5', size);
+  function Icon({size = 16}) {
+    return h('svg', {width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+      strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true},
+    h('path', {d: 'M5 4h14a2.5 2.5 0 0 1 2.5 2.5v11A2.5 2.5 0 0 1 19 20H5a2.5 2.5 0 0 1-2.5-2.5v-11A2.5 2.5 0 0 1 5 4ZM5.5 13H8l2.5-5 3 8 2.5-5 1 2h1.5'}));
   }
 
   function KeyForm({origin, revision, remote, setSaving, t}) {
@@ -525,7 +602,7 @@ function createPlugin(React, css, labels, {
       if (locked || submitting.current) return;
       const value = input.current.value.trim();
       if (!value) return;
-      if (!/^[\x21-\x7e]+$/.test(value)) { setFeedback('keyInvalid'); return; }
+      if (!KEY_PATTERN.test(value)) { setFeedback('keyInvalid'); return; }
       submitting.current = true;
       setSaving(true);
       setFeedback('saving');
@@ -702,7 +779,7 @@ function createPlugin(React, css, labels, {
       };
       const endPointer = () => setCursor(previous => previous?.ratio != null ? null : previous);
       const onKey = event => {
-        if (!['ArrowLeft', 'ArrowRight', 'End', 'Home', 'Escape'].includes(event.key)) return;
+        if (!CHART_KEYS.has(event.key)) return;
         event.preventDefault();
         setCursor(moveCursor(rows, column, start, end, cursor, event.key));
       };
@@ -787,7 +864,7 @@ function createPlugin(React, css, labels, {
           h(Stat, {title: 'perStep', value: metric(m?.rows.at(-1)?.[8]), trend: trends[5]})),
         m?.draft.length ? h('div', {className: 'rd-table-window', role: 'region', 'aria-label': t('spec')},
           h('table', null,
-            h('thead', null, h('tr', null, ...['position', 'accepted', 'rate'].map(k => h('th', {key: k}, t(k))))),
+            h('thead', null, h('tr', null, ...SPEC_HEADERS.map(k => h('th', {key: k}, t(k))))),
             h('tbody', {tabIndex: m.draft.length > 6 ? 0 : undefined}, ...m.draft.map((p, i) => h('tr', {key: i},
               h('td', null, i + 1), h('td', null, `${num(p.accepted)} / ${num(p.reached)}`),
               h('td', null, wrap('rd-rate', wrap('rd-track', valid(p.rate) && h('div', {style: {width: Math.min(p.rate * 100, 100) + '%'}})), percent(p.rate)))))))) : null);
@@ -820,7 +897,7 @@ function createPlugin(React, css, labels, {
       return h(Card, {title: 'models'},
         !models?.length ? span('rd-muted', !models ? t('na') : t('noModel')) :
           h('div', {className: 'rd-models'}, h('table', null,
-            h('thead', null, h('tr', null, ...['model', 'state', 'inFlight', 'waiting', 'limit'].map(k => h('th', {key: k}, t(k))))),
+            h('thead', null, h('tr', null, ...MODEL_HEADERS.map(k => h('th', {key: k}, t(k))))),
             h('tbody', null, ...models.map((m, i) => h('tr', {key: i}, h('td', null, m.id ?? t('na')),
               h('td', null, stateLabel(m.state), m.pinned && ' · ' + t('pinned')),
               h('td', null, num(m.in_flight)), h('td', null, num(m.waiting)), h('td', null, num(m.max_num_seqs))))))));
@@ -942,8 +1019,14 @@ function createPlugin(React, css, labels, {
         return {decode, prefill, trends};
       }, [view]);
       const service = view?.service;
-      const current = view?.id ? service?.models?.find(m => m.id === view.id) : null;
-      const choices = [...new Set((service?.models ?? []).filter(m => m.state === 'resident' && m.id).map(m => m.id))];
+      let current = null;
+      const choices = [];
+      if (service?.models) {
+        for (const m of service.models) {
+          if (!current && view.id && m.id === view.id) current = m;
+          if (m.state === 'resident' && m.id && !choices.includes(m.id)) choices.push(m.id);
+        }
+      }
       const stale = !!failure || showLoading;
       const lastUpdate = view && `${t('stale')} ${clock(view.now)}`;
       const target = t('range' + range);
@@ -1012,6 +1095,7 @@ function createPlugin(React, css, labels, {
     },
   };
 }
-    return createPlugin(require('react'), ".rd24-connection {\n  --rd-action: 144px;\n  container: rd24-settings / inline-size; width: 100%; margin: 0;\n}\n.rd24-connection:lang(zh) {--rd-action: 104px}\n.rd24-fields, .rd24-key {display: grid; align-items: end; column-gap: 12px}\n.rd24-fields {\n  grid-template-columns: minmax(0, 1fr) repeat(2, var(--rd-action)); row-gap: 24px;\n  color: var(--dsw-alias-label-primary);\n}\n.rd24-connection label {display: grid; min-width: 0; gap: 6px; font-size: 13px; line-height: 20px; font-weight: 500}\n.rd24-connection :is(.rd24-input,.rd24-save) {\n  box-sizing: border-box; min-width: 0; height: 34px; border-radius: var(--dsw-radius-lg, 16px);\n}\n.rd24-connection .rd24-input {padding-inline: 10px; font-variant-numeric: tabular-nums}\n.rd24-input input {padding-inline: 0}\n.rd24-connection .rd24-input:has(:disabled) {opacity: .55}\n.rd24-connection .rd24-input:not(:focus-within):has([aria-invalid=true]) {border-color: var(--dsw-alias-state-warn-primary)}\n.rd24-connection .rd24-save {font-size: 13px; white-space: nowrap; text-align: center}\n.rd24-key {\n  margin-top: 24px; grid-template-columns: minmax(0, 1fr) var(--rd-action);\n  row-gap: 6px; font-size: 13px; line-height: 18px;\n}\n.rd24-key .rd24-save {\n  border: 1px solid var(--dsh-button-outline-color, var(--dsw-alias-border-l3)); box-shadow: none;\n}\n.rd24-key > div {grid-column: 1 / -1; line-height: 20px}\n.rd24-key .rd24-hint {color: var(--dsw-alias-label-secondary)}\n@container rd24-settings (max-width: 480px) {\n  .rd24-fields {grid-template-columns: minmax(0, 1fr) var(--rd-action)}\n  .rd24-fields label:first-child {grid-column: 1 / -1}\n}\n@container rd24-settings (max-width: 310px) {\n  .rd24-fields, .rd24-key {grid-template-columns: minmax(0, 1fr)}\n  .rd24-save {justify-self: end; width: min(100%, var(--rd-action))}\n}\n.rd24-sync {grid-column: 1 / -1}\n.rd24-sync label {grid-template-columns: 1fr auto; align-items: center; line-height: 18px}\n.rd24-sync > div {margin-top: 4px; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 20px}\n.rd24-limit label:last-of-type {margin-top: 12px; grid-template-columns: minmax(0, 1fr) var(--rd-action)}\n@container rd24-settings (max-width: 340px) {\n  .rd24-limit label:last-of-type {grid-template-columns: minmax(0, 1fr)}\n}\n.rd24-connection [role=alert] {grid-column: 1 / -1; color: var(--dsw-alias-state-warn-primary); font-size: 13px}\n.dsh-radiance-monitor {\n  --rd-ink: var(--dsw-alias-label-primary);\n  --rd-muted: var(--dsw-alias-label-secondary);\n  --rd-surface: var(--dsw-alias-bg-layer-1);\n  --rd-inset: var(--dsw-alias-bg-layer-2);\n  --rd-line: var(--dsw-alias-border-l1);\n  --rd-accent: var(--dsw-alias-brand-primary);\n  --rd-green: var(--dsw-alias-state-success-primary);\n  --rd-series: var(--rd-accent);\n  --rd-gap: 12px;\n  --rd-hover: color-mix(in srgb, var(--rd-ink) 6%, transparent);\n  container: radiance / inline-size;\n  width: 100%; height: 100%; min-width: 0; min-height: 0; flex: 1;\n  overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable;\n  background: var(--dsw-alias-bg-base); color: var(--rd-ink);\n  font: inherit; font-size: 13px; line-height: 1.45; font-variant-numeric: tabular-nums;\n}\n.dsh-radiance-monitor *, .dsh-radiance-monitor *::before, .dsh-radiance-monitor *::after {box-sizing: border-box}\n.dsh-radiance-monitor :is(h1,h2,h3,h4) {margin: 0; line-height: 1.3; color: inherit; font-weight: 600}\n.dsh-radiance-monitor :is(b,strong) {font-weight: 600; color: var(--rd-ink)}\n.dsh-radiance-monitor a {\n  display: inline-flex; align-items: center; justify-content: center; gap: 4px;\n  border: 0; border-radius: var(--dsw-radius-lg, 16px); background: transparent; font: inherit;\n  white-space: nowrap; line-height: 20px; cursor: pointer; color: inherit; text-decoration: none;\n}\n.dsh-radiance-monitor a:hover {background: var(--rd-hover)}\n.dsh-radiance-monitor a:active {background: var(--rd-inset)}\n.dsh-radiance-monitor :is(a,.rd-plot,tbody):focus-visible {outline: 2px solid var(--rd-accent); outline-offset: 2px}\n.dsh-radiance-monitor .rd-shell {width: min(100%, 1240px); margin: 0 auto; padding: 0 clamp(12px, 2.5cqw, 24px) 24px}\n.dsh-radiance-monitor :is(.rd-header,.rd-brand,.rd-actions,.rd-status,.rd-toolbar,.rd-model,.rd-sub,.rd-pair,.rd-chart-meta,.rd-current,.rd-device,.rd-stat-line,.rd-rate,.rd-loading) {\n  display: flex; align-items: center; gap: 10px; min-width: 0;\n}\n.dsh-radiance-monitor :is(.rd-header,.rd-chart-meta,.rd-pair) {justify-content: space-between}\n.dsh-radiance-monitor .rd-header {min-height: 56px; padding: 10px 0; border-bottom: 1px solid var(--rd-line)}\n.dsh-radiance-monitor .rd-brand {gap: 8px}\n.dsh-radiance-monitor h1 {font-size: 16px; line-height: 24px}\n.dsh-radiance-monitor .rd-back {width: 28px; margin-inline-start: -6px; padding: 0}\n/* The host's drawer breakpoint is viewport-based, not the card width. */\n@media (min-width: 768px) {\n  .dsh-radiance-monitor .rd-back {display: none}\n}\n.dsh-radiance-monitor :is(.rd-muted,.rd-summary,.rd-time,.rd-sub,.rd-version,.rd-readout,.rd-loading) {color: var(--rd-muted)}\n.dsh-radiance-monitor :is(.rd-status,.rd-time,.rd-version,.rd-sub,.rd-summary,.rd-readout,.rd-requests) {font-size: 12px}\n.dsh-radiance-monitor .rd-status {gap: 6px; color: var(--rd-muted); white-space: nowrap; justify-content: flex-end}\n.dsh-radiance-monitor .rd-dot {display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--rd-series)}\n.dsh-radiance-monitor .rd-actions {gap: 16px}\n.dsh-radiance-monitor .rd-actions a {padding: 0 10px; height: 34px; line-height: 18px; font-size: 12px; border: 1px solid var(--rd-line)}\n.dsh-radiance-monitor .rd-body {display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--rd-gap); padding-top: 16px}\n.dsh-radiance-monitor :is(.rd-warning,.rd-loading,.rd-sub) {min-width: 0; line-height: 20px; height: 20px; white-space: nowrap; font-size: 12px; color: var(--rd-muted)}\n.dsh-radiance-monitor .rd-retry {display: flex; gap: 6px; height: auto; white-space: normal; overflow-wrap: anywhere}\n.dsh-radiance-monitor .rd-sub span {overflow: hidden; text-overflow: ellipsis}\n.dsh-radiance-monitor .rd-warning svg {color: var(--dsw-alias-state-warn-primary); flex: none; margin-top: 2px}\n.dsh-radiance-monitor .rd-loading progress {width: 84px; height: 5px; accent-color: var(--rd-accent)}\n.dsh-radiance-monitor .rd-toolbar {display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 16px; padding-bottom: 12px}\n.dsh-radiance-monitor .rd-title-block {min-width: 0; min-height: 52px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px}\n.dsh-radiance-monitor .rd-model {height: 34px; gap: 8px}\n.dsh-radiance-monitor .rd-model :is(h2,.rd-model-trigger) {\n  min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n  font-size: 14px; line-height: 22px; font-weight: 500;\n}\n.dsh-radiance-monitor .rd-model-picker {display: flex; min-width: 0; height: 100%}\n.dsh-radiance-monitor .rd-model-trigger {\n  height: 34px; padding-inline: 11px 8px; gap: 8px; box-shadow: none;\n  border: 1px solid var(--rd-line); border-radius: var(--dsw-radius-lg, 16px);\n  color: var(--rd-ink); background: var(--rd-surface);\n}\n.dsh-radiance-monitor .rd-model-trigger svg {flex: none; pointer-events: none; color: var(--rd-muted)}\n.dsh-radiance-monitor .rd-model-trigger:focus-visible {outline: 2px solid var(--rd-accent); outline-offset: 2px}\n.rd24-model-options {min-width: min(180px, 75vw)}\n.rd24-model-options button {\n  width: 100%; height: 34px; padding-inline: 10px; gap: 8px; justify-content: space-between; text-align: start;\n}\n.rd24-model-options button:focus-visible {outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px}\n.rd24-model-options svg {flex: none; pointer-events: none}\n.dsh-radiance-monitor .rd-model-label, .rd24-model-options .rd-model-label {\n  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n}\n.dsh-radiance-monitor .rd-sub {gap: 12px}\n.dsh-radiance-monitor .rd-sub span:first-child {flex: 0 1 21ch}\n.dsh-radiance-monitor .rd-range {display: flex; align-items: center; gap: 8px; max-width: 100%}\n.dsh-radiance-monitor .rd-range button {\n  height: 34px; min-width: 64px; border-radius: var(--dsw-radius-lg, 16px);\n  justify-content: center; white-space: nowrap; text-align: center;\n}\n.dsh-radiance-monitor .rd-grid {display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px}\n.dsh-radiance-monitor .rd-card {border: 1px solid var(--rd-line); border-radius: var(--dsw-radius-xl, 20px); padding: 16px; min-width: 0; overflow-wrap: anywhere}\n/* Keep the boxes, not stale model readings, during a model switch. */\n.dsh-radiance-monitor .rd-pending-model .rd-card:not(.rd-section-hardware) > :not(h3,.rd-pair),\n.dsh-radiance-monitor .rd-pending-model .rd-readout {visibility: hidden}\n.dsh-radiance-monitor h3 {display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 22px}\n.dsh-radiance-monitor .rd-card > h3 {margin-bottom: 12px}\n.dsh-radiance-monitor .rd-prefill {--rd-series: var(--rd-green)}\n.dsh-radiance-monitor .rd-chart-meta {margin: 4px 0 16px; gap: 5px 12px; align-items: baseline; white-space: nowrap}\n.dsh-radiance-monitor .rd-current {align-items: baseline; gap: 6px}\n.dsh-radiance-monitor .rd-current strong {font-size: 22px; line-height: 28px; min-width: 8ch; text-align: end}\n.dsh-radiance-monitor .rd-summary {display: grid; grid-template-columns: auto 8.5ch auto 8.5ch; gap: 6px}\n.dsh-radiance-monitor .rd-summary b {font-weight: 500; text-align: end}\n.dsh-radiance-monitor .rd-graph {display: grid; grid-template-columns: 5.5ch minmax(0,1fr); gap: 9px; font-size: 11px; color: var(--rd-muted)}\n.dsh-radiance-monitor .rd-y {display: flex; align-items: end; flex-direction: column; justify-content: space-between; line-height: 1; margin-block: -5px}\n.dsh-radiance-monitor .rd-plot {height: clamp(100px, 13cqw, 154px); position: relative; color: var(--rd-series)}\n.dsh-radiance-monitor .rd-plot[tabindex] {cursor: crosshair; touch-action: pan-y}\n.dsh-radiance-monitor .rd-plot svg {width: 100%; height: 100%; overflow: visible; display: block}\n.dsh-radiance-monitor .rd-gridline {stroke: var(--rd-line); fill: none; stroke-width: 1; stroke-dasharray: 3 4}\n.dsh-radiance-monitor .rd-x {grid-column: 2; display: grid; grid-template-columns: repeat(3, 1fr); white-space: nowrap}\n.dsh-radiance-monitor .rd-x span:nth-child(2) {text-align: center}\n.dsh-radiance-monitor .rd-x span:last-child {text-align: end}\n.dsh-radiance-monitor .rd-nopoints {position: absolute; inset: 0; display: grid; place-items: center; color: var(--rd-muted)}\n.dsh-radiance-monitor .rd-cross {position: absolute; top: 0; bottom: 0; width: 1px; background: var(--dsw-alias-border-l2); pointer-events: none}\n.dsh-radiance-monitor .rd-cross i {display: block; position: absolute; width: 8px; height: 8px; background: var(--rd-series); border-radius: 50%; transform: translate(-50%,-50%); outline: 2px solid var(--rd-surface)}\n.dsh-radiance-monitor .rd-gpu + .rd-gpu {border-top: 1px solid var(--rd-line); padding-top: 14px; margin-top: 15px}\n.dsh-radiance-monitor .rd-device {margin-bottom: 13px; gap: 7px}\n.dsh-radiance-monitor .rd-device b {font-weight: 500}\n.dsh-radiance-monitor .rd-stats {display: grid; gap: 14px; grid-template-columns: repeat(3, minmax(0, 1fr)); font-size: 12px}\n.dsh-radiance-monitor .rd-stats.rd-two {grid-template-columns: repeat(2, minmax(0, 1fr))}\n.dsh-radiance-monitor .rd-meter + .rd-stats {margin-top: 16px}\n.dsh-radiance-monitor .rd-stat-line {margin-top: 4px; gap: 4px; height: 20px; line-height: 1.25; white-space: nowrap}\n.dsh-radiance-monitor .rd-stat-line strong {font-size: 16px; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis}\n.dsh-radiance-monitor .rd-stat-line strong:has(+ span) {min-width: 5ch; text-align: end}\n.dsh-radiance-monitor .rd-stat-line .rd-spark {margin-inline-start: auto; max-width: 36%; min-width: 0}\n.dsh-radiance-monitor .rd-spark {width: clamp(32px, 4.5cqw, 66px); height: 19px; color: var(--rd-accent); flex: 0 1 auto}\n.dsh-radiance-monitor .rd-meter {margin-top: 16px; font-size: 12px}\n.dsh-radiance-monitor .rd-meter b {font-weight: 500; white-space: nowrap; text-align: end}\n.dsh-radiance-monitor .rd-meter .rd-spark {height: 14px; margin-inline-end: auto}\n.dsh-radiance-monitor .rd-track {height: 5px; border-radius: 5px; background: var(--rd-inset); overflow: hidden}\n.dsh-radiance-monitor .rd-track div {height: 100%; border-radius: inherit; background: var(--rd-accent)}\n.dsh-radiance-monitor .rd-meter .rd-track {margin-top: 7px}\n.dsh-radiance-monitor .rd-meter .rd-pair {gap: 8px; white-space: nowrap}\n.dsh-radiance-monitor .rd-meter .rd-pair span {min-width: 0; overflow: hidden; text-overflow: ellipsis}\n.dsh-radiance-monitor .rd-rate {justify-content: flex-end; gap: 6px}\n.dsh-radiance-monitor .rd-rate .rd-track {width: min(8cqw, 84px, 100% - 54px); margin-right: auto}\n.dsh-radiance-monitor .rd-rate .rd-track div {background: var(--rd-green)}\n.dsh-radiance-monitor .rd-requests + .rd-requests {margin-top: 12px}\n.dsh-radiance-monitor h4 {font-size: 13px; margin: 0 0 7px; font-weight: 500}\n.dsh-radiance-monitor table {width: 100%; border-spacing: 0; border-collapse: collapse; table-layout: fixed; text-align: right; font-size: 12px}\n.dsh-radiance-monitor :is(th,td) {text-align: inherit; padding: 7px 6px; border-bottom: 1px solid var(--rd-line)}\n.dsh-radiance-monitor :is(th,td):first-child {text-align: left; padding-left: 0}\n.dsh-radiance-monitor :is(th,td):last-child {padding-right: 0}\n.dsh-radiance-monitor tr:last-child td {border: 0; padding-bottom: 0}\n.dsh-radiance-monitor th {color: var(--rd-muted); font-weight: 400; font-size: 11px}\n/* Only the body scrolls. Reserve matching gutters for classic scrollbars\n   and keep the speed column clear of overlay thumbs. */\n.dsh-radiance-monitor .rd-table-window {margin-inline-end: -8px}\n.dsh-radiance-monitor .rd-table-window table {display: block; border-collapse: separate}\n.dsh-radiance-monitor .rd-table-window :is(thead,tbody) {\n  display: block; overflow: hidden; scrollbar-gutter: stable; padding-inline-end: 16px;\n}\n.dsh-radiance-monitor .rd-table-window tbody {height: 56px; overflow-y: auto}\n.dsh-radiance-monitor .rd-requests + .rd-requests .rd-table-window tbody {height: 84px}\n.dsh-radiance-monitor .rd-table-window tr {display: table; table-layout: fixed; width: 100%}\n.dsh-radiance-monitor .rd-table-window :is(th,td) {height: 28px; line-height: 18px; padding-block: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis}\n.dsh-radiance-monitor .rd-table-window :is(th,td):first-child:not(:only-child) {width: 38%}\n.dsh-radiance-monitor .rd-section-spec .rd-table-window {margin-top: 18px}\n.dsh-radiance-monitor .rd-section-spec .rd-table-window tbody {height: auto; max-height: calc(6 * 28px); scroll-snap-type: y proximity}\n.dsh-radiance-monitor .rd-section-spec tbody tr {scroll-snap-align: start}\n.dsh-radiance-monitor .rd-section-spec .rd-table-window :is(th,td):first-child {width: 20%}\n.dsh-radiance-monitor .rd-section-spec .rd-table-window :is(th,td):nth-child(2) {width: 45%}\n.dsh-radiance-monitor .rd-models {overflow: auto}\n.dsh-radiance-monitor .rd-models table {min-width: 500px}\n.dsh-radiance-monitor .rd-models th:first-child {width: 38%}\n.dsh-radiance-monitor .rd-models th:nth-child(2) {width: 23%}\n@container radiance (width < 448px) or (735px < width < 900px) {\n  .dsh-radiance-monitor .rd-chart-meta {flex-direction: column; align-items: flex-start}\n  .dsh-radiance-monitor .rd-summary {align-self: flex-end}\n}\n@container radiance (max-width: 735px) {\n  .dsh-radiance-monitor .rd-grid {grid-template-columns: minmax(0, 1fr)}\n  .dsh-radiance-monitor .rd-plot {height: 124px}\n  .dsh-radiance-monitor .rd-spark {width: 38px}\n}\n@container radiance (max-width: 580px) {\n  .dsh-radiance-monitor .rd-toolbar {grid-template-columns: minmax(0, 1fr)}\n  .dsh-radiance-monitor .rd-range {width: 100%}\n  .dsh-radiance-monitor .rd-range button {flex: 1; min-width: 0; padding-inline: 4px}\n}\n@container radiance (max-width: 490px) {\n  .dsh-radiance-monitor .rd-header {gap: 8px; flex-wrap: wrap}\n  .dsh-radiance-monitor .rd-actions {justify-content: space-between; width: 100%; gap: 6px}\n  .dsh-radiance-monitor :is(.rd-stats:not(.rd-two),.rd-meter) .rd-spark {display: none}\n  .dsh-radiance-monitor .rd-stats {gap: 9px}\n  .dsh-radiance-monitor .rd-rate .rd-track {display: none}\n  .dsh-radiance-monitor .rd-card {padding: 12px}\n}\n@container radiance (max-width: 340px) {\n  .dsh-radiance-monitor .rd-link-label, .dsh-radiance-monitor .rd-x span:nth-child(2), .dsh-radiance-monitor .rd-model .rd-pinned {display: none}\n  .dsh-radiance-monitor .rd-x {grid-template-columns: repeat(2, 1fr)}\n  .dsh-radiance-monitor .rd-stat-line strong {font-size: 14px}\n}\n", {"en":{"lang":"en","title":"Radiance","ipAddress":"IP address","port":"Port","apiKey":"API Key","saveKey":"Save key","keyMissing":"No key configured.","keyEnvironment":"Using an environment key. Saved keys take priority.","keyStored":"A key is stored in DSH.","keySaved":"Key saved in DSH.","keyReadOnly":"This credential is read-only.","keyUnavailable":"Cannot check the key. Reload DSH and try again.","keyChecking":"Checking key status…","keyInvalid":"Use printable ASCII characters without spaces.","keyNeedsAddress":"Save settings first.","keyConflict":"Settings or key changed. Reload and check the address before retrying.","keyRouteConflict":"Key not saved. Check the radiance provider address and other routes using this key in Models.","keyUnconfirmed":"Could not confirm the write. Reload and check the key status.","keyHint":"The shared key is sent over plain HTTP. Verify the destination.","autoSync":"Auto Sync Models","autoSyncHint":"Replaces DSH’s radiance list and removes delisted models.","limitSubagents":"Custom subagent concurrency limit","policyHint":"Applies to Radiance main models only. Maximum depth follows DSH settings.","subagentLimit":"Concurrency limit","limitHint":"Enter 0 to disable subagents.","invalidLimit":"Enter 0 or a positive whole number.","save":"Save","saved":"Saved","saving":"Saving…","invalidIp":"Enter a private IPv4 address.","invalidPort":"Enter a port from 1 to 65535.","addressConflict":"Settings changed elsewhere. Review and retry.","notSaved":"Could not save. Try again.","settingsUnavailable":"Restart DSH to enable Radiance settings.","checkAddress":"Check the address in Plugins → Radiance monitor.","readOnly":"Read only","back":"Back to conversation","open":"Open dashboard","uptime":"Uptime","live":"Live","connecting":"Connecting to Radiance…","loading":"Loading {range}…","retry":"{error} Retrying every 2s.","stale":"Last updated","credential":"The Radiance credential is unavailable on the Host.","unauthorized":"Radiance rejected the Host credential.","denied":"This monitor is available only to the DSH owner.","client":"The panel could not start a request. Refresh DSH to reload the plugin.","endpoint":"The Radiance plugin is not ready on the DSH host.","connection":"DSH could not complete the monitoring request.","offline":"Cannot reach Radiance.","timeout":"Radiance took too long to respond.","unavailable":"Radiance history is unavailable.","invalid":"Radiance returned an unreadable history response.","modelRetry":"Model history: {error} Retrying every 2s.","na":"N/A","timeRange":"Time range","range60":"1m","range300":"5m","range900":"15m","range3600":"1h","resident":"Resident","pinned":"Pinned","model":"Model","models":"Model status","state":"State","noModel":"No resident model","noModelNote":"Model history appears when a model is resident. This monitor never loads models.","decode":"Decode","prefill":"Prefill","average":"Avg","peak":"Peak","speed":"tok/s","now":"Now","inspect":"Use the arrow keys to inspect samples","gap":"No sample","noHistory":"No samples in this time range","hardware":"GPU & memory","gpu":"GPU","busy":"Utilization","temperature":"Temperature","power":"Power","vram":"VRAM used","ram":"Host memory · held / budget","workload":"Requests & cache","running":"Running","waiting":"Queued","inFlight":"In flight","limit":"Max sequences","kv":"KV memory","kvTokens":"KV tokens","prefix":"Prefix hit rate","cached":"Cached tokens","spec":"Speculative decoding","acceptance":"Draft acceptance","perStep":"Tokens / step","position":"Position","accepted":"Accepted / reached","rate":"Rate","requests":"Per-request throughput","request":"Request","active":"Current","finished":"Recently finished","noRequests":"No current requests","noRecent":"No completions in this window","finishedAt":"Finished","noGpu":"No GPUs reported","gib":"GiB","days":"d","hours":"h","minutes":"m","seconds":"s","chartLabel":"{name}: {value} {unit}. {hint}","status.resident":"resident","status.parked":"parked","status.cold":"cold","status.loading":"loading","status.closing":"closing","status.partial":"partial","status.waiting":"waiting","status.queued":"queued","status.running":"running","status.prefill":"prefill","status.decode":"decode","status.failed":"failed","status.done":"done","status.finished":"finished","status.cancelled":"cancelled"},"zh":{"lang":"zh-CN","title":"Radiance","ipAddress":"IP 地址","port":"端口","apiKey":"API Key","saveKey":"保存密钥","keyMissing":"尚未设置密钥。","keyEnvironment":"当前使用环境变量，保存后优先使用新密钥。","keyStored":"DSH 已存有密钥。","keySaved":"密钥已保存到 DSH。","keyReadOnly":"此凭据为只读。","keyUnavailable":"无法检查密钥状态，请刷新 DSH 后重试。","keyChecking":"正在检查密钥状态…","keyInvalid":"请使用不含空格的可打印 ASCII 字符。","keyNeedsAddress":"请先保存设置。","keyConflict":"设置或密钥已更改。请刷新页面并核对地址后重试。","keyRouteConflict":"未保存密钥。请在模型设置中检查 radiance 的地址和共用此密钥的其他路由。","keyUnconfirmed":"无法确认密钥是否已保存。请刷新后检查密钥状态。","keyHint":"共用密钥通过 HTTP 明文发送，请确认目标地址可信。","autoSync":"自动同步模型","autoSyncHint":"替换 radiance 模型列表，移除已下架模型。","limitSubagents":"自定义子智能体并发上限","policyHint":"仅在主模型使用 Radiance 时生效。递归深度沿用 DSH 主设置。","subagentLimit":"并发上限","limitHint":"填 0 禁用子智能体。","invalidLimit":"请输入 0 或正整数。","save":"保存","saved":"已保存","saving":"正在保存…","invalidIp":"请输入私网 IPv4 地址。","invalidPort":"端口号应为 1 到 65535 之间的整数。","addressConflict":"设置已在别处更改，请核对后重试。","notSaved":"保存失败，请重试。","settingsUnavailable":"请重启 DSH 以启用 Radiance 设置。","checkAddress":"请在「插件 → Radiance 监控面板」中检查地址。","readOnly":"只读","back":"返回对话","open":"打开仪表盘","uptime":"已运行","live":"实时","connecting":"正在连接 Radiance…","loading":"正在加载 {range}…","retry":"{error}每 2 秒重试一次。","stale":"上次更新","credential":"DSH 主机上的 Radiance 凭据不可用。","unauthorized":"Radiance 拒绝了 DSH 主机提供的凭据。","denied":"仅 DSH 所有者可查看此面板。","client":"面板无法发起请求。请刷新 DSH 以重新加载插件。","endpoint":"DSH 主机上的 Radiance 插件尚未就绪。","connection":"DSH 未能完成监控请求。","offline":"无法连接到 Radiance。","timeout":"Radiance 响应超时。","unavailable":"无法获取 Radiance 历史数据。","invalid":"无法读取 Radiance 返回的历史数据。","modelRetry":"模型历史数据：{error}每 2 秒重试一次。","na":"暂无数据","timeRange":"时间范围","range60":"1 分钟","range300":"5 分钟","range900":"15 分钟","range3600":"1 小时","resident":"常驻","pinned":"已固定","model":"模型","models":"模型状态","state":"状态","noModel":"没有常驻模型","noModelNote":"模型常驻后才会显示历史数据。监控面板不会加载模型。","decode":"解码","prefill":"预填充","average":"平均","peak":"峰值","speed":"tok/s","now":"现在","inspect":"使用左右方向键查看采样数据","gap":"无采样点","noHistory":"此时间段内没有采样数据","hardware":"GPU 与内存","gpu":"GPU","busy":"使用率","temperature":"温度","power":"功耗","vram":"已用显存","ram":"主机内存 · 占用 / 预算","workload":"请求与缓存","running":"运行中","waiting":"排队中","inFlight":"处理中","limit":"最大序列数","kv":"KV 缓存占用","kvTokens":"KV 词元数","prefix":"前缀命中率","cached":"已缓存词元数","spec":"投机解码","acceptance":"草稿接受率","perStep":"每步词元数","position":"位置","accepted":"接受 / 到达","rate":"接受率","requests":"单请求吞吐量","request":"请求","active":"当前请求","finished":"最近完成","noRequests":"暂无请求","noRecent":"此时间段内没有已完成的请求","finishedAt":"完成时间","noGpu":"未上报 GPU 信息","gib":"GiB","days":"天","hours":"时","minutes":"分","seconds":"秒","chartLabel":"{name}：{value} {unit}。{hint}","status.resident":"常驻","status.parked":"已停放","status.cold":"未加载","status.loading":"加载中","status.closing":"关闭中","status.partial":"部分加载","status.waiting":"等待中","status.queued":"排队中","status.running":"运行中","status.prefill":"预填充","status.decode":"解码","status.failed":"失败","status.done":"已完成","status.finished":"已完成","status.cancelled":"已取消"}}, require('@deepseek-ai/dsh-client-ui-primitives'));
+
+    return createPlugin(require('react'), ".rd24-connection { --rd-action: 144px; container: rd24-settings / inline-size; width: 100%; margin: 0; } .rd24-connection:lang(zh) {--rd-action: 104px} .rd24-fields, .rd24-key {display: grid; align-items: end; column-gap: 12px} .rd24-fields { grid-template-columns: minmax(0, 1fr) repeat(2, var(--rd-action)); row-gap: 24px; color: var(--dsw-alias-label-primary); } .rd24-connection label {display: grid; min-width: 0; gap: 6px; font-size: 13px; line-height: 20px; font-weight: 500} .rd24-connection :is(.rd24-input,.rd24-save) { box-sizing: border-box; min-width: 0; height: 34px; border-radius: var(--dsw-radius-lg, 16px); } .rd24-connection .rd24-input {padding-inline: 10px; font-variant-numeric: tabular-nums} .rd24-input input {padding-inline: 0} .rd24-connection .rd24-input:has(:disabled) {opacity: .55} .rd24-connection .rd24-input:not(:focus-within):has([aria-invalid=true]) {border-color: var(--dsw-alias-state-warn-primary)} .rd24-connection .rd24-save {font-size: 13px; white-space: nowrap; text-align: center} .rd24-key { margin-top: 24px; grid-template-columns: minmax(0, 1fr) var(--rd-action); row-gap: 6px; font-size: 13px; line-height: 18px; } .rd24-key .rd24-save { border: 1px solid var(--dsh-button-outline-color, var(--dsw-alias-border-l3)); box-shadow: none; } .rd24-key > div {grid-column: 1 / -1; line-height: 20px} .rd24-key .rd24-hint {color: var(--dsw-alias-label-secondary)} @container rd24-settings (max-width: 480px) { .rd24-fields {grid-template-columns: minmax(0, 1fr) var(--rd-action)} .rd24-fields label:first-child {grid-column: 1 / -1} } @container rd24-settings (max-width: 310px) { .rd24-fields, .rd24-key {grid-template-columns: minmax(0, 1fr)} .rd24-save {justify-self: end; width: min(100%, var(--rd-action))} } .rd24-sync {grid-column: 1 / -1} .rd24-sync label {grid-template-columns: 1fr auto; align-items: center; line-height: 18px} .rd24-sync > div {margin-top: 4px; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 20px} .rd24-limit label:last-of-type {margin-top: 12px; grid-template-columns: minmax(0, 1fr) var(--rd-action)} @container rd24-settings (max-width: 340px) { .rd24-limit label:last-of-type {grid-template-columns: minmax(0, 1fr)} } .rd24-connection [role=alert] {grid-column: 1 / -1; color: var(--dsw-alias-state-warn-primary); font-size: 13px} .dsh-radiance-monitor { --rd-ink: var(--dsw-alias-label-primary); --rd-muted: var(--dsw-alias-label-secondary); --rd-surface: var(--dsw-alias-bg-layer-1); --rd-inset: var(--dsw-alias-bg-layer-2); --rd-line: var(--dsw-alias-border-l1); --rd-accent: var(--dsw-alias-brand-primary); --rd-green: var(--dsw-alias-state-success-primary); --rd-series: var(--rd-accent); --rd-gap: 12px; --rd-hover: color-mix(in srgb, var(--rd-ink) 6%, transparent); container: radiance / inline-size; width: 100%; height: 100%; min-width: 0; min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; background: var(--dsw-alias-bg-base); color: var(--rd-ink); font: inherit; font-size: 13px; line-height: 1.45; font-variant-numeric: tabular-nums; } .dsh-radiance-monitor *, .dsh-radiance-monitor *::before, .dsh-radiance-monitor *::after {box-sizing: border-box} .dsh-radiance-monitor :is(h1,h2,h3,h4) {margin: 0; line-height: 1.3; color: inherit; font-weight: 600} .dsh-radiance-monitor :is(b,strong) {font-weight: 600; color: var(--rd-ink)} .dsh-radiance-monitor a { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: var(--dsw-radius-lg, 16px); background: transparent; font: inherit; white-space: nowrap; line-height: 20px; cursor: pointer; color: inherit; text-decoration: none; } .dsh-radiance-monitor a:hover {background: var(--rd-hover)} .dsh-radiance-monitor a:active {background: var(--rd-inset)} .dsh-radiance-monitor :is(a,.rd-plot,tbody):focus-visible {outline: 2px solid var(--rd-accent); outline-offset: 2px} .dsh-radiance-monitor .rd-shell {width: min(100%, 1240px); margin: 0 auto; padding: 0 clamp(12px, 2.5cqw, 24px) 24px} .dsh-radiance-monitor :is(.rd-header,.rd-brand,.rd-actions,.rd-status,.rd-toolbar,.rd-model,.rd-sub,.rd-pair,.rd-chart-meta,.rd-current,.rd-device,.rd-stat-line,.rd-rate,.rd-loading) { display: flex; align-items: center; gap: 10px; min-width: 0; } .dsh-radiance-monitor :is(.rd-header,.rd-chart-meta,.rd-pair) {justify-content: space-between} .dsh-radiance-monitor .rd-header {min-height: 56px; padding: 10px 0; border-bottom: 1px solid var(--rd-line)} .dsh-radiance-monitor .rd-brand {gap: 8px} .dsh-radiance-monitor h1 {font-size: 16px; line-height: 24px} .dsh-radiance-monitor .rd-back {width: 28px; margin-inline-start: -6px; padding: 0} @media (min-width: 768px) { .dsh-radiance-monitor .rd-back {display: none} } .dsh-radiance-monitor :is(.rd-muted,.rd-summary,.rd-sub,.rd-version,.rd-readout,.rd-loading) {color: var(--rd-muted)} .dsh-radiance-monitor :is(.rd-status,.rd-version,.rd-sub,.rd-summary,.rd-readout,.rd-requests) {font-size: 12px} .dsh-radiance-monitor .rd-status {gap: 6px; color: var(--rd-muted); white-space: nowrap; justify-content: flex-end} .dsh-radiance-monitor .rd-dot {display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--rd-series)} .dsh-radiance-monitor .rd-actions {gap: 16px} .dsh-radiance-monitor .rd-actions a {padding: 0 10px; height: 34px; line-height: 18px; font-size: 12px; border: 1px solid var(--rd-line)} .dsh-radiance-monitor .rd-body {display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--rd-gap); padding-top: 16px} .dsh-radiance-monitor :is(.rd-warning,.rd-loading,.rd-sub) {min-width: 0; line-height: 20px; height: 20px; white-space: nowrap; font-size: 12px; color: var(--rd-muted)} .dsh-radiance-monitor .rd-retry {display: flex; gap: 6px; height: auto; white-space: normal; overflow-wrap: anywhere} .dsh-radiance-monitor .rd-sub span {overflow: hidden; text-overflow: ellipsis} .dsh-radiance-monitor .rd-warning svg {color: var(--dsw-alias-state-warn-primary); flex: none; margin-top: 2px} .dsh-radiance-monitor .rd-loading progress {width: 84px; height: 5px; accent-color: var(--rd-accent)} .dsh-radiance-monitor .rd-toolbar {display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 16px; padding-bottom: 12px} .dsh-radiance-monitor .rd-title-block {min-width: 0; min-height: 52px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px} .dsh-radiance-monitor .rd-model {height: 34px; gap: 8px} .dsh-radiance-monitor .rd-model :is(h2,.rd-model-trigger) { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; line-height: 22px; font-weight: 500; } .dsh-radiance-monitor .rd-model-picker {display: flex; min-width: 0; height: 100%} .dsh-radiance-monitor .rd-model-trigger { height: 34px; padding-inline: 11px 8px; gap: 8px; box-shadow: none; border: 1px solid var(--rd-line); border-radius: var(--dsw-radius-lg, 16px); color: var(--rd-ink); background: var(--rd-surface); } .dsh-radiance-monitor .rd-model-trigger svg {flex: none; pointer-events: none; color: var(--rd-muted)} .dsh-radiance-monitor .rd-model-trigger:focus-visible {outline: 2px solid var(--rd-accent); outline-offset: 2px} .rd24-model-options {min-width: min(180px, 75vw)} .rd24-model-options button { width: 100%; height: 34px; padding-inline: 10px; gap: 8px; justify-content: space-between; text-align: start; } .rd24-model-options button:focus-visible {outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px} .rd24-model-options svg {flex: none; pointer-events: none} .dsh-radiance-monitor .rd-model-label, .rd24-model-options .rd-model-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .dsh-radiance-monitor .rd-sub {gap: 12px} .dsh-radiance-monitor .rd-sub span:first-child {flex: 0 1 21ch} .dsh-radiance-monitor .rd-range {display: flex; align-items: center; gap: 8px; max-width: 100%} .dsh-radiance-monitor .rd-range button { height: 34px; min-width: 64px; border-radius: var(--dsw-radius-lg, 16px); justify-content: center; white-space: nowrap; text-align: center; } .dsh-radiance-monitor .rd-grid {display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px} .dsh-radiance-monitor .rd-card {border: 1px solid var(--rd-line); border-radius: var(--dsw-radius-xl, 20px); padding: 16px; min-width: 0; overflow-wrap: anywhere} .dsh-radiance-monitor .rd-pending-model .rd-card:not(.rd-section-hardware) > :not(h3,.rd-pair), .dsh-radiance-monitor .rd-pending-model .rd-readout {visibility: hidden} .dsh-radiance-monitor h3 {display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 22px} .dsh-radiance-monitor .rd-card > h3 {margin-bottom: 12px} .dsh-radiance-monitor .rd-prefill {--rd-series: var(--rd-green)} .dsh-radiance-monitor .rd-chart-meta {margin: 4px 0 16px; gap: 5px 12px; align-items: baseline; white-space: nowrap} .dsh-radiance-monitor .rd-current {align-items: baseline; gap: 6px} .dsh-radiance-monitor .rd-current strong {font-size: 22px; line-height: 28px; min-width: 8ch; text-align: end} .dsh-radiance-monitor .rd-summary {display: grid; grid-template-columns: auto 8.5ch auto 8.5ch; gap: 6px} .dsh-radiance-monitor .rd-summary b {font-weight: 500; text-align: end} .dsh-radiance-monitor .rd-graph {display: grid; grid-template-columns: 5.5ch minmax(0,1fr); gap: 9px; font-size: 11px; color: var(--rd-muted)} .dsh-radiance-monitor .rd-y {display: flex; align-items: end; flex-direction: column; justify-content: space-between; line-height: 1; margin-block: -5px} .dsh-radiance-monitor .rd-plot {height: clamp(100px, 13cqw, 154px); position: relative; color: var(--rd-series)} .dsh-radiance-monitor .rd-plot[tabindex] {cursor: crosshair; touch-action: pan-y} .dsh-radiance-monitor .rd-plot svg {width: 100%; height: 100%; overflow: visible; display: block} .dsh-radiance-monitor .rd-gridline {stroke: var(--rd-line); fill: none; stroke-width: 1; stroke-dasharray: 3 4} .dsh-radiance-monitor .rd-x {grid-column: 2; display: grid; grid-template-columns: repeat(3, 1fr); white-space: nowrap} .dsh-radiance-monitor .rd-x span:nth-child(2) {text-align: center} .dsh-radiance-monitor .rd-x span:last-child {text-align: end} .dsh-radiance-monitor .rd-nopoints {position: absolute; inset: 0; display: grid; place-items: center; color: var(--rd-muted)} .dsh-radiance-monitor .rd-cross {position: absolute; top: 0; bottom: 0; width: 1px; background: var(--dsw-alias-border-l2); pointer-events: none} .dsh-radiance-monitor .rd-cross i {display: block; position: absolute; width: 8px; height: 8px; background: var(--rd-series); border-radius: 50%; transform: translate(-50%,-50%); outline: 2px solid var(--rd-surface)} .dsh-radiance-monitor .rd-gpu + .rd-gpu {border-top: 1px solid var(--rd-line); padding-top: 14px; margin-top: 15px} .dsh-radiance-monitor .rd-device {margin-bottom: 13px; gap: 7px} .dsh-radiance-monitor .rd-device b {font-weight: 500} .dsh-radiance-monitor .rd-stats {display: grid; gap: 14px; grid-template-columns: repeat(3, minmax(0, 1fr)); font-size: 12px} .dsh-radiance-monitor .rd-stats.rd-two {grid-template-columns: repeat(2, minmax(0, 1fr))} .dsh-radiance-monitor .rd-meter + .rd-stats {margin-top: 16px} .dsh-radiance-monitor .rd-stat-line {margin-top: 4px; gap: 4px; height: 20px; line-height: 1.25; white-space: nowrap} .dsh-radiance-monitor .rd-stat-line strong {font-size: 16px; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis} .dsh-radiance-monitor .rd-stat-line strong:has(+ span) {min-width: 5ch; text-align: end} .dsh-radiance-monitor .rd-stat-line .rd-spark {margin-inline-start: auto; max-width: 36%; min-width: 0} .dsh-radiance-monitor .rd-spark {width: clamp(32px, 4.5cqw, 66px); height: 19px; color: var(--rd-accent); flex: 0 1 auto} .dsh-radiance-monitor .rd-meter {margin-top: 16px; font-size: 12px} .dsh-radiance-monitor .rd-meter b {font-weight: 500; white-space: nowrap; text-align: end} .dsh-radiance-monitor .rd-meter .rd-spark {height: 14px; margin-inline-end: auto} .dsh-radiance-monitor .rd-track {height: 5px; border-radius: 5px; background: var(--rd-inset); overflow: hidden} .dsh-radiance-monitor .rd-track div {height: 100%; border-radius: inherit; background: var(--rd-accent)} .dsh-radiance-monitor .rd-meter .rd-track {margin-top: 7px} .dsh-radiance-monitor .rd-meter .rd-pair {gap: 8px; white-space: nowrap} .dsh-radiance-monitor .rd-meter .rd-pair span {min-width: 0; overflow: hidden; text-overflow: ellipsis} .dsh-radiance-monitor .rd-rate {justify-content: flex-end; gap: 6px} .dsh-radiance-monitor .rd-rate .rd-track {width: min(8cqw, 84px, 100% - 54px); margin-right: auto} .dsh-radiance-monitor .rd-rate .rd-track div {background: var(--rd-green)} .dsh-radiance-monitor .rd-requests + .rd-requests {margin-top: 12px} .dsh-radiance-monitor h4 {font-size: 13px; margin: 0 0 7px; font-weight: 500} .dsh-radiance-monitor table {width: 100%; border-spacing: 0; border-collapse: collapse; table-layout: fixed; text-align: right; font-size: 12px} .dsh-radiance-monitor :is(th,td) {text-align: inherit; padding: 7px 6px; border-bottom: 1px solid var(--rd-line)} .dsh-radiance-monitor :is(th,td):first-child {text-align: left; padding-left: 0} .dsh-radiance-monitor :is(th,td):last-child {padding-right: 0} .dsh-radiance-monitor tr:last-child td {border: 0; padding-bottom: 0} .dsh-radiance-monitor th {color: var(--rd-muted); font-weight: 400; font-size: 11px} .dsh-radiance-monitor .rd-table-window {margin-inline-end: -8px} .dsh-radiance-monitor .rd-table-window table {display: block; border-collapse: separate} .dsh-radiance-monitor .rd-table-window :is(thead,tbody) { display: block; overflow: hidden; scrollbar-gutter: stable; padding-inline-end: 16px; } .dsh-radiance-monitor .rd-table-window tbody {height: 56px; overflow-y: auto} .dsh-radiance-monitor .rd-requests + .rd-requests .rd-table-window tbody {height: 84px} .dsh-radiance-monitor .rd-table-window tr {display: table; table-layout: fixed; width: 100%} .dsh-radiance-monitor .rd-table-window :is(th,td) {height: 28px; line-height: 18px; padding-block: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis} .dsh-radiance-monitor .rd-table-window :is(th,td):first-child:not(:only-child) {width: 38%} .dsh-radiance-monitor .rd-section-spec .rd-table-window {margin-top: 18px} .dsh-radiance-monitor .rd-section-spec .rd-table-window tbody {height: auto; max-height: calc(6 * 28px); scroll-snap-type: y proximity} .dsh-radiance-monitor .rd-section-spec tbody tr {scroll-snap-align: start} .dsh-radiance-monitor .rd-section-spec .rd-table-window :is(th,td):first-child {width: 20%} .dsh-radiance-monitor .rd-section-spec .rd-table-window :is(th,td):nth-child(2) {width: 45%} .dsh-radiance-monitor .rd-models {overflow: auto} .dsh-radiance-monitor .rd-models table {min-width: 500px} .dsh-radiance-monitor .rd-models th:first-child {width: 38%} .dsh-radiance-monitor .rd-models th:nth-child(2) {width: 23%} @container radiance (width < 448px) or (735px < width < 900px) { .dsh-radiance-monitor .rd-chart-meta {flex-direction: column; align-items: flex-start} .dsh-radiance-monitor .rd-summary {align-self: flex-end} } @container radiance (max-width: 735px) { .dsh-radiance-monitor .rd-grid {grid-template-columns: minmax(0, 1fr)} .dsh-radiance-monitor .rd-plot {height: 124px} .dsh-radiance-monitor .rd-spark {width: 38px} } @container radiance (max-width: 580px) { .dsh-radiance-monitor .rd-toolbar {grid-template-columns: minmax(0, 1fr)} .dsh-radiance-monitor .rd-range {width: 100%} .dsh-radiance-monitor .rd-range button {flex: 1; min-width: 0; padding-inline: 4px} } @container radiance (max-width: 490px) { .dsh-radiance-monitor .rd-header {gap: 8px; flex-wrap: wrap} .dsh-radiance-monitor .rd-actions {justify-content: space-between; width: 100%; gap: 6px} .dsh-radiance-monitor :is(.rd-stats:not(.rd-two),.rd-meter) .rd-spark {display: none} .dsh-radiance-monitor .rd-stats {gap: 9px} .dsh-radiance-monitor .rd-rate .rd-track {display: none} .dsh-radiance-monitor .rd-card {padding: 12px} } @container radiance (max-width: 340px) { .dsh-radiance-monitor .rd-link-label, .dsh-radiance-monitor .rd-x span:nth-child(2), .dsh-radiance-monitor .rd-model .rd-pinned {display: none} .dsh-radiance-monitor .rd-x {grid-template-columns: repeat(2, 1fr)} .dsh-radiance-monitor .rd-stat-line strong {font-size: 14px} }", {"en":{"lang":"en","title":"Radiance","ipAddress":"IP address","port":"Port","apiKey":"API Key","saveKey":"Save key","keyMissing":"No key configured.","keyEnvironment":"Using an environment key. Saved keys take priority.","keyStored":"A key is stored in DSH.","keySaved":"Key saved in DSH.","keyReadOnly":"This credential is read-only.","keyUnavailable":"Cannot check the key. Reload DSH and try again.","keyChecking":"Checking key status…","keyInvalid":"Use printable ASCII characters without spaces.","keyNeedsAddress":"Save settings first.","keyConflict":"Settings or key changed. Reload and check the address before retrying.","keyRouteConflict":"Key not saved. Check the radiance provider address and other routes using this key in Models.","keyUnconfirmed":"Could not confirm the write. Reload and check the key status.","keyHint":"The shared key is sent over plain HTTP. Verify the destination.","autoSync":"Auto Sync Models","autoSyncHint":"Replaces DSH’s radiance list and removes delisted models.","limitSubagents":"Custom subagent concurrency limit","policyHint":"Applies to Radiance main models only. Maximum depth follows DSH settings.","subagentLimit":"Concurrency limit","limitHint":"Enter 0 to disable subagents.","invalidLimit":"Enter 0 or a positive whole number.","save":"Save","saved":"Saved","saving":"Saving…","invalidIp":"Enter a private IPv4 address.","invalidPort":"Enter a port from 1 to 65535.","addressConflict":"Settings changed elsewhere. Review and retry.","notSaved":"Could not save. Try again.","settingsUnavailable":"Restart DSH to enable Radiance settings.","checkAddress":"Check the address in Plugins → Radiance monitor.","readOnly":"Read only","back":"Back to conversation","open":"Open dashboard","uptime":"Uptime","live":"Live","connecting":"Connecting to Radiance…","loading":"Loading {range}…","retry":"{error} Retrying every 2s.","stale":"Last updated","credential":"The Radiance credential is unavailable on the Host.","unauthorized":"Radiance rejected the Host credential.","denied":"This monitor is available only to the DSH owner.","client":"The panel could not start a request. Refresh DSH to reload the plugin.","endpoint":"The Radiance plugin is not ready on the DSH host.","connection":"DSH could not complete the monitoring request.","offline":"Cannot reach Radiance.","timeout":"Radiance took too long to respond.","unavailable":"Radiance history is unavailable.","invalid":"Radiance returned an unreadable history response.","modelRetry":"Model history: {error} Retrying every 2s.","na":"N/A","timeRange":"Time range","range60":"1m","range300":"5m","range900":"15m","range3600":"1h","resident":"Resident","pinned":"Pinned","model":"Model","models":"Model status","state":"State","noModel":"No resident model","noModelNote":"Model history appears when a model is resident. This monitor never loads models.","decode":"Decode","prefill":"Prefill","average":"Avg","peak":"Peak","speed":"tok/s","now":"Now","inspect":"Use the arrow keys to inspect samples","gap":"No sample","noHistory":"No samples in this time range","hardware":"GPU & memory","gpu":"GPU","busy":"Utilization","temperature":"Temperature","power":"Power","vram":"VRAM used","ram":"Host memory · held / budget","workload":"Requests & cache","running":"Running","waiting":"Queued","inFlight":"In flight","limit":"Max sequences","kv":"KV memory","kvTokens":"KV tokens","prefix":"Prefix hit rate","cached":"Cached tokens","spec":"Speculative decoding","acceptance":"Draft acceptance","perStep":"Tokens / step","position":"Position","accepted":"Accepted / reached","rate":"Rate","requests":"Per-request throughput","request":"Request","active":"Current","finished":"Recently finished","noRequests":"No current requests","noRecent":"No completions in this window","finishedAt":"Finished","noGpu":"No GPUs reported","gib":"GiB","days":"d","hours":"h","minutes":"m","seconds":"s","chartLabel":"{name}: {value} {unit}. {hint}","status.resident":"resident","status.parked":"parked","status.cold":"cold","status.loading":"loading","status.closing":"closing","status.partial":"partial","status.waiting":"waiting","status.queued":"queued","status.running":"running","status.prefill":"prefill","status.decode":"decode","status.failed":"failed","status.done":"done","status.finished":"finished","status.cancelled":"cancelled"},"zh":{"lang":"zh-CN","title":"Radiance","ipAddress":"IP 地址","port":"端口","apiKey":"API Key","saveKey":"保存密钥","keyMissing":"尚未设置密钥。","keyEnvironment":"当前使用环境变量，保存后优先使用新密钥。","keyStored":"DSH 已存有密钥。","keySaved":"密钥已保存到 DSH。","keyReadOnly":"此凭据为只读。","keyUnavailable":"无法检查密钥状态，请刷新 DSH 后重试。","keyChecking":"正在检查密钥状态…","keyInvalid":"请使用不含空格的可打印 ASCII 字符。","keyNeedsAddress":"请先保存设置。","keyConflict":"设置或密钥已更改。请刷新页面并核对地址后重试。","keyRouteConflict":"未保存密钥。请在模型设置中检查 radiance 的地址和共用此密钥的其他路由。","keyUnconfirmed":"无法确认密钥是否已保存。请刷新后检查密钥状态。","keyHint":"共用密钥通过 HTTP 明文发送，请确认目标地址可信。","autoSync":"自动同步模型","autoSyncHint":"替换 radiance 模型列表，移除已下架模型。","limitSubagents":"自定义子智能体并发上限","policyHint":"仅在主模型使用 Radiance 时生效。递归深度沿用 DSH 主设置。","subagentLimit":"并发上限","limitHint":"填 0 禁用子智能体。","invalidLimit":"请输入 0 或正整数。","save":"保存","saved":"已保存","saving":"正在保存…","invalidIp":"请输入私网 IPv4 地址。","invalidPort":"端口号应为 1 到 65535 之间的整数。","addressConflict":"设置已在别处更改，请核对后重试。","notSaved":"保存失败，请重试。","settingsUnavailable":"请重启 DSH 以启用 Radiance 设置。","checkAddress":"请在「插件 → Radiance 监控面板」中检查地址。","readOnly":"只读","back":"返回对话","open":"打开仪表盘","uptime":"已运行","live":"实时","connecting":"正在连接 Radiance…","loading":"正在加载 {range}…","retry":"{error}每 2 秒重试一次。","stale":"上次更新","credential":"DSH 主机上的 Radiance 凭据不可用。","unauthorized":"Radiance 拒绝了 DSH 主机提供的凭据。","denied":"仅 DSH 所有者可查看此面板。","client":"面板无法发起请求。请刷新 DSH 以重新加载插件。","endpoint":"DSH 主机上的 Radiance 插件尚未就绪。","connection":"DSH 未能完成监控请求。","offline":"无法连接到 Radiance。","timeout":"Radiance 响应超时。","unavailable":"无法获取 Radiance 历史数据。","invalid":"无法读取 Radiance 返回的历史数据。","modelRetry":"模型历史数据：{error}每 2 秒重试一次。","na":"暂无数据","timeRange":"时间范围","range60":"1 分钟","range300":"5 分钟","range900":"15 分钟","range3600":"1 小时","resident":"常驻","pinned":"已固定","model":"模型","models":"模型状态","state":"状态","noModel":"没有常驻模型","noModelNote":"模型常驻后才会显示历史数据。监控面板不会加载模型。","decode":"解码","prefill":"预填充","average":"平均","peak":"峰值","speed":"tok/s","now":"现在","inspect":"使用左右方向键查看采样数据","gap":"无采样点","noHistory":"此时间段内没有采样数据","hardware":"GPU 与内存","gpu":"GPU","busy":"使用率","temperature":"温度","power":"功耗","vram":"已用显存","ram":"主机内存 · 占用 / 预算","workload":"请求与缓存","running":"运行中","waiting":"排队中","inFlight":"处理中","limit":"最大序列数","kv":"KV 缓存占用","kvTokens":"KV 词元数","prefix":"前缀命中率","cached":"已缓存词元数","spec":"投机解码","acceptance":"草稿接受率","perStep":"每步词元数","position":"位置","accepted":"接受 / 到达","rate":"接受率","requests":"单请求吞吐量","request":"请求","active":"当前请求","finished":"最近完成","noRequests":"暂无请求","noRecent":"此时间段内没有已完成的请求","finishedAt":"完成时间","noGpu":"未上报 GPU 信息","gib":"GiB","days":"天","hours":"时","minutes":"分","seconds":"秒","chartLabel":"{name}：{value} {unit}。{hint}","status.resident":"常驻","status.parked":"已停放","status.cold":"未加载","status.loading":"加载中","status.closing":"关闭中","status.partial":"部分加载","status.waiting":"等待中","status.queued":"排队中","status.running":"运行中","status.prefill":"预填充","status.decode":"解码","status.failed":"失败","status.done":"已完成","status.finished":"已完成","status.cancelled":"已取消"}}, require('@deepseek-ai/dsh-client-ui-primitives'));
   }
 });

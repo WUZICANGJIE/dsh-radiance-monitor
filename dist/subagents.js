@@ -49,7 +49,7 @@ async function creationRoot(ctx, service, header, signal) {
 
 export function installSubagentLimit(ctx, getLimit) {
   ctx.tools?.guard(exec => {
-    if (!exec.agent || toolKind(exec.definition) !== 'start' || getLimit() !== 0) return;
+    if (getLimit() !== 0 || !exec.agent || toolKind(exec.definition) !== 'start') return;
     const root = ctx.get('subagents')?.rootOf(exec.agent);
     if (isRadiance(root)) return denial(0);
   });
@@ -74,9 +74,9 @@ export function installSubagentLimit(ctx, getLimit) {
   // A message target may settle between lookup and delivery. At agent/created
   // a new execution has reserved its slot but is not yet published.
   ctx.on('agent/created', async ({agent, source, signal}) => {
-    if (source !== 'startup' && source !== 'resume') return;
+    if ((source !== 'startup' && source !== 'resume') || getLimit() === null) return;
     const header = agent.session.header;
-    if (header.origin !== 'subagent' || getLimit() === null) return;
+    if (header.origin !== 'subagent') return;
     const service = ctx.get('subagents');
     if (!service) return;
     const root = await creationRoot(ctx, service, header, signal);
@@ -85,9 +85,11 @@ export function installSubagentLimit(ctx, getLimit) {
     const {running} = service.capacityOf(root);
     if (running <= limit) return;
     if (source === 'resume') {
-      const members = ctx.get('agents').list();
-      const existing = members.filter(member => published.get(member) === root);
-      if (existing.length === running) return; // No new reservation: maintenance only.
+      let existing = 0;
+      for (const member of ctx.get('agents').list()) {
+        if (published.get(member) === root) existing++;
+      }
+      if (existing === running) return; // No new reservation: maintenance only.
     }
     throw new Error(denial(limit).reason);
   });
@@ -102,8 +104,9 @@ export function installSubagentLimit(ctx, getLimit) {
   // Serialize only until the native pool reflects the start (or its rollback).
   const starts = new WeakMap();
   ctx.on('tools/execute', async (exec, next) => {
+    if (getLimit() === null || !exec.agent) return next();
     const kind = toolKind(exec.definition);
-    if (!exec.agent || !kind || getLimit() === null) return next();
+    if (!kind) return next();
     if (kind === 'message' && exec.arguments.agent === 'lead') return next();
     const service = ctx.get('subagents');
     const root = service?.rootOf(exec.agent);

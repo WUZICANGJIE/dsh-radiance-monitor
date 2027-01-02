@@ -7,20 +7,23 @@ function createPlugin(React, css, labels, {
   const {useState, useMemo, useEffect, useId} = React;
   const panel = PACKAGE + ':radiance';
   const stamp = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit', second: '2-digit'});
-  const time = n => stamp.format(new Date(n * 1000));
+  const time = n => stamp.format(n * 1000);
   const decimals = new Intl.NumberFormat('en-US', {maximumFractionDigits: 1});
   const tenths = new Intl.NumberFormat('en-US', {minimumFractionDigits: 1, maximumFractionDigits: 1});
   const compact = locale => new Intl.NumberFormat(locale, {notation: 'compact', maximumFractionDigits: 1});
   const small = {en: compact('en-US'), 'zh-CN': compact('zh-CN')};
   const binary = 1024 ** 3;
   const valid = Number.isFinite;
+  const CHART_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'End', 'Home', 'Escape']);
+  const SPEC_HEADERS = ['position', 'accepted', 'rate'];
+  const MODEL_HEADERS = ['model', 'state', 'inFlight', 'waiting', 'limit'];
   const wrap = (className, ...children) => h('div', {className}, ...children);
   const span = (className, ...children) => h('span', {className}, ...children);
-  const pathIcon = (d, size = 16) => h('svg', {width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-    strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true}, h('path', {d}));
 
-  function Icon({size}) {
-    return pathIcon('M5 4h14a2.5 2.5 0 0 1 2.5 2.5v11A2.5 2.5 0 0 1 19 20H5a2.5 2.5 0 0 1-2.5-2.5v-11A2.5 2.5 0 0 1 5 4ZM5.5 13H8l2.5-5 3 8 2.5-5 1 2h1.5', size);
+  function Icon({size = 16}) {
+    return h('svg', {width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+      strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true},
+    h('path', {d: 'M5 4h14a2.5 2.5 0 0 1 2.5 2.5v11A2.5 2.5 0 0 1 19 20H5a2.5 2.5 0 0 1-2.5-2.5v-11A2.5 2.5 0 0 1 5 4ZM5.5 13H8l2.5-5 3 8 2.5-5 1 2h1.5'}));
   }
 
   function KeyForm({origin, revision, remote, setSaving, t}) {
@@ -52,7 +55,7 @@ function createPlugin(React, css, labels, {
       if (locked || submitting.current) return;
       const value = input.current.value.trim();
       if (!value) return;
-      if (!/^[\x21-\x7e]+$/.test(value)) { setFeedback('keyInvalid'); return; }
+      if (!KEY_PATTERN.test(value)) { setFeedback('keyInvalid'); return; }
       submitting.current = true;
       setSaving(true);
       setFeedback('saving');
@@ -229,7 +232,7 @@ function createPlugin(React, css, labels, {
       };
       const endPointer = () => setCursor(previous => previous?.ratio != null ? null : previous);
       const onKey = event => {
-        if (!['ArrowLeft', 'ArrowRight', 'End', 'Home', 'Escape'].includes(event.key)) return;
+        if (!CHART_KEYS.has(event.key)) return;
         event.preventDefault();
         setCursor(moveCursor(rows, column, start, end, cursor, event.key));
       };
@@ -314,7 +317,7 @@ function createPlugin(React, css, labels, {
           h(Stat, {title: 'perStep', value: metric(m?.rows.at(-1)?.[8]), trend: trends[5]})),
         m?.draft.length ? h('div', {className: 'rd-table-window', role: 'region', 'aria-label': t('spec')},
           h('table', null,
-            h('thead', null, h('tr', null, ...['position', 'accepted', 'rate'].map(k => h('th', {key: k}, t(k))))),
+            h('thead', null, h('tr', null, ...SPEC_HEADERS.map(k => h('th', {key: k}, t(k))))),
             h('tbody', {tabIndex: m.draft.length > 6 ? 0 : undefined}, ...m.draft.map((p, i) => h('tr', {key: i},
               h('td', null, i + 1), h('td', null, `${num(p.accepted)} / ${num(p.reached)}`),
               h('td', null, wrap('rd-rate', wrap('rd-track', valid(p.rate) && h('div', {style: {width: Math.min(p.rate * 100, 100) + '%'}})), percent(p.rate)))))))) : null);
@@ -347,7 +350,7 @@ function createPlugin(React, css, labels, {
       return h(Card, {title: 'models'},
         !models?.length ? span('rd-muted', !models ? t('na') : t('noModel')) :
           h('div', {className: 'rd-models'}, h('table', null,
-            h('thead', null, h('tr', null, ...['model', 'state', 'inFlight', 'waiting', 'limit'].map(k => h('th', {key: k}, t(k))))),
+            h('thead', null, h('tr', null, ...MODEL_HEADERS.map(k => h('th', {key: k}, t(k))))),
             h('tbody', null, ...models.map((m, i) => h('tr', {key: i}, h('td', null, m.id ?? t('na')),
               h('td', null, stateLabel(m.state), m.pinned && ' · ' + t('pinned')),
               h('td', null, num(m.in_flight)), h('td', null, num(m.waiting)), h('td', null, num(m.max_num_seqs))))))));
@@ -469,8 +472,14 @@ function createPlugin(React, css, labels, {
         return {decode, prefill, trends};
       }, [view]);
       const service = view?.service;
-      const current = view?.id ? service?.models?.find(m => m.id === view.id) : null;
-      const choices = [...new Set((service?.models ?? []).filter(m => m.state === 'resident' && m.id).map(m => m.id))];
+      let current = null;
+      const choices = [];
+      if (service?.models) {
+        for (const m of service.models) {
+          if (!current && view.id && m.id === view.id) current = m;
+          if (m.state === 'resident' && m.id && !choices.includes(m.id)) choices.push(m.id);
+        }
+      }
       const stale = !!failure || showLoading;
       const lastUpdate = view && `${t('stale')} ${clock(view.now)}`;
       const target = t('range' + range);

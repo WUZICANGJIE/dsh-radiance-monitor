@@ -9,7 +9,7 @@ const read = name => readFile(new URL(name, import.meta.url), 'utf8');
 const manifest = JSON.parse(await read('package.json'));
 assert.equal(PACKAGE, manifest.name);
 const modules = await Promise.all(['contract', 'history', 'plot', 'lifecycle', 'client'].map(name => read(`src/${name}.js`)));
-const css = await read('src/panel.css');
+const css = (await read('src/panel.css')).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s*\n\s*/g, ' ').trim();
 const labels = {
   en: JSON.parse(await read('src/english.json')),
   zh: JSON.parse(await read('src/chinese.json')),
